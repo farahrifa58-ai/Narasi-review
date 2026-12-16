@@ -1,5 +1,5 @@
 import { Muxer, ArrayBufferTarget } from "mp4-muxer";
-import { renderVideoFrame } from "../canvas/renderSceneFrame";
+import { preloadAllScenePhotos, renderVideoFrame } from "../canvas/renderSceneFrame";
 import { getActiveSceneAtTime, SceneItem } from "../data/scenesData";
 
 export interface ExportProgress {
@@ -23,30 +23,115 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-async function decodeAndResampleTo48k(
-  audioBase64: string,
-  targetDuration: number
-): Promise<Float32Array> {
-  const rawBuffer = base64ToArrayBuffer(audioBase64);
+async function decodeAndMixTo48k(
+  audioBase64: string | null,
+  bgmBase64: string | null,
+  bgmVolume: number,
+  targetDuration: number,
+  channels: 1 | 2
+): Promise<Float32Array[] | null> {
+  if (!audioBase64 && !bgmBase64) return null;
+
   const tempCtx = new AudioContext();
-  const decoded = await tempCtx.decodeAudioData(rawBuffer.slice(0));
+  const voiceBuf = audioBase64
+    ? await tempCtx.decodeAudioData(base64ToArrayBuffer(audioBase64).slice(0))
+    : null;
+  const bgmBuf = bgmBase64
+    ? await tempCtx.decodeAudioData(base64ToArrayBuffer(bgmBase64).slice(0))
+    : null;
   await tempCtx.close();
 
   const sampleRate = 48000;
   const length = Math.max(sampleRate, Math.ceil(targetDuration * sampleRate));
-  const offline = new OfflineAudioContext(1, length, sampleRate);
-  const src = offline.createBufferSource();
-  src.buffer = decoded;
-  src.connect(offline.destination);
-  src.start(0);
+  const offline = new OfflineAudioContext(channels, length, sampleRate);
+
+  if (voiceBuf) {
+    const src = offline.createBufferSource();
+    src.buffer = voiceBuf;
+    const gain = offline.createGain();
+    gain.gain.value = 1.0;
+    src.connect(gain);
+    gain.connect(offline.destination);
+    src.start(0);
+  }
+
+  if (bgmBuf) {
+    const bgmSrc = offline.createBufferSource();
+    bgmSrc.buffer = bgmBuf;
+    bgmSrc.loop = true;
+    const bgmGain = offline.createGain();
+    const vol = Math.max(0.05, Math.min(0.6, bgmVolume));
+    const fadeStart = Math.max(0, targetDuration - 2.5);
+    bgmGain.gain.setValueAtTime(vol, 0);
+    bgmGain.gain.setValueAtTime(vol, fadeStart);
+    bgmGain.gain.linearRampToValueAtTime(0.0001, targetDuration);
+    bgmSrc.connect(bgmGain);
+    bgmGain.connect(offline.destination);
+    bgmSrc.start(0);
+  }
+
   const rendered = await offline.startRendering();
-  return rendered.getChannelData(0);
+  const out: Float32Array[] = [];
+  for (let ch = 0; ch < channels; ch++) {
+    out.push(rendered.getChannelData(ch));
+  }
+  return out;
+}
+
+async function pickSupportedH264Codec(
+  width: number,
+  height: number,
+  fps: number,
+  bitrate: number
+): Promise<string | null> {
+  // Prefer Instagram-standard Main/High L3.1 profiles for 720x1280 9:16
+  const candidates = [
+    "avc1.4d001f", // Main Profile L3.1 (native 720p Instagram Reels)
+    "avc1.64001f", // High Profile L3.1 (native 720p)
+    "avc1.42001f", // Baseline L3.1 (720p)
+    "avc1.640028", // High Profile L4.0
+    "avc1.4d002a", // Main Profile L4.2
+  ];
+  for (const codec of candidates) {
+    try {
+      const support = await VideoEncoder.isConfigSupported({
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+      });
+      if (support.supported) return codec;
+    } catch {
+      // try next codec profile
+    }
+  }
+  return null;
+}
+
+async function pickSupportedAudioChannels(): Promise<1 | 2 | null> {
+  for (const ch of [2, 1] as const) {
+    try {
+      const audioSupport = await AudioEncoder.isConfigSupported({
+        codec: "mp4a.40.2",
+        numberOfChannels: ch,
+        sampleRate: 48000,
+        bitrate: 128_000,
+      });
+      if (audioSupport.supported) return ch;
+    } catch {
+      // try next channel count
+    }
+  }
+  return null;
 }
 
 async function tryWebCodecsMp4Export(params: {
   scenes: SceneItem[];
   totalDuration: number;
   audioBase64: string | null;
+  bgmBase64: string | null;
+  bgmVolume: number;
   width: number;
   height: number;
   fps: number;
@@ -56,35 +141,48 @@ async function tryWebCodecsMp4Export(params: {
     return null;
   }
 
-  const { scenes, totalDuration, audioBase64, width, height, fps, onProgress } = params;
-  const videoCodec = "avc1.42001f";
-  const videoSupport = await VideoEncoder.isConfigSupported({
-    codec: videoCodec,
+  const {
+    scenes,
+    totalDuration,
+    audioBase64,
+    bgmBase64,
+    bgmVolume,
     width,
     height,
-    bitrate: 3_500_000,
-    framerate: fps,
-  });
+    fps,
+    onProgress,
+  } = params;
 
-  if (!videoSupport.supported) {
+  const bitrate = 3_800_000;
+  const videoCodec = await pickSupportedH264Codec(width, height, fps, bitrate);
+  if (!videoCodec) {
     return null;
   }
 
-  let resampledAudio: Float32Array | null = null;
-  let useAudio = Boolean(audioBase64) && typeof AudioEncoder !== "undefined" && typeof AudioData !== "undefined";
+  let resampledChannels: Float32Array[] | null = null;
+  let audioChannels: 1 | 2 = 2;
+  const hasAnyAudio = Boolean(audioBase64 || bgmBase64);
+  const useAudio =
+    hasAnyAudio && typeof AudioEncoder !== "undefined" && typeof AudioData !== "undefined";
 
   if (useAudio) {
-    const audioSupport = await AudioEncoder.isConfigSupported({
-      codec: "mp4a.40.2",
-      numberOfChannels: 1,
-      sampleRate: 48000,
-      bitrate: 128_000,
-    });
-    if (!audioSupport.supported) {
+    const supportedCh = await pickSupportedAudioChannels();
+    if (!supportedCh) {
       return null;
     }
-    onProgress({ phase: "preparing", percent: 5, label: "Menyiapkan audio narasi..." });
-    resampledAudio = await decodeAndResampleTo48k(audioBase64!, totalDuration);
+    audioChannels = supportedCh;
+    onProgress({
+      phase: "preparing",
+      percent: 5,
+      label: "Menggabungkan narasi & musik dokumenter...",
+    });
+    resampledChannels = await decodeAndMixTo48k(
+      audioBase64,
+      bgmBase64,
+      bgmVolume,
+      totalDuration,
+      audioChannels
+    );
   }
 
   const target = new ArrayBufferTarget();
@@ -95,10 +193,10 @@ async function tryWebCodecsMp4Export(params: {
       width,
       height,
     },
-    audio: resampledAudio
+    audio: resampledChannels
       ? {
           codec: "aac",
-          numberOfChannels: 1,
+          numberOfChannels: audioChannels,
           sampleRate: 48000,
         }
       : undefined,
@@ -118,12 +216,12 @@ async function tryWebCodecsMp4Export(params: {
     codec: videoCodec,
     width,
     height,
-    bitrate: 3_500_000,
+    bitrate,
     framerate: fps,
   });
 
   let audioEncoder: AudioEncoder | null = null;
-  if (resampledAudio) {
+  if (resampledChannels && resampledChannels.length > 0) {
     audioEncoder = new AudioEncoder({
       output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
       error: (err) => {
@@ -132,23 +230,27 @@ async function tryWebCodecsMp4Export(params: {
     });
     audioEncoder.configure({
       codec: "mp4a.40.2",
-      numberOfChannels: 1,
+      numberOfChannels: audioChannels,
       sampleRate: 48000,
       bitrate: 128_000,
     });
 
+    const totalSamples = resampledChannels[0].length;
     const chunkSize = 1024;
-    for (let offset = 0; offset < resampledAudio.length; offset += chunkSize) {
+    for (let offset = 0; offset < totalSamples; offset += chunkSize) {
       if (encodeError) throw encodeError;
-      const end = Math.min(resampledAudio.length, offset + chunkSize);
-      const slice = resampledAudio.subarray(offset, end);
+      const frames = Math.min(chunkSize, totalSamples - offset);
+      const planar = new Float32Array(frames * audioChannels);
+      for (let ch = 0; ch < audioChannels; ch++) {
+        planar.set(resampledChannels[ch].subarray(offset, offset + frames), ch * frames);
+      }
       const audioData = new AudioData({
-        format: "f32",
+        format: "f32-planar",
         sampleRate: 48000,
-        numberOfFrames: slice.length,
-        numberOfChannels: 1,
+        numberOfFrames: frames,
+        numberOfChannels: audioChannels,
         timestamp: Math.round((offset / 48000) * 1_000_000),
-        data: new Float32Array(slice),
+        data: planar,
       });
       audioEncoder.encode(audioData);
       audioData.close();
@@ -187,13 +289,13 @@ async function tryWebCodecsMp4Export(params: {
       onProgress({
         phase: "encoding",
         percent: pct,
-        label: `Merender frame ${f + 1} / ${totalFrames}...`,
+        label: `Merender 720p (9:16 IG) frame ${f + 1} / ${totalFrames}...`,
       });
       await new Promise((r) => setTimeout(r, 0));
     }
   }
 
-  onProgress({ phase: "finalizing", percent: 97, label: "Menyatukan file MP4..." });
+  onProgress({ phase: "finalizing", percent: 97, label: "Menyatukan MP4 720p Instagram..." });
   await videoEncoder.flush();
   videoEncoder.close();
 
@@ -208,7 +310,7 @@ async function tryWebCodecsMp4Export(params: {
   const blob = new Blob([target.buffer], { type: "video/mp4" });
   return {
     blob,
-    filename: "man-utd-vs-crystal-palace-9x16.mp4",
+    filename: "bayern-munchen-2026-9x16-720p.mp4",
     mimeType: "video/mp4",
   };
 }
@@ -217,12 +319,15 @@ async function fallbackMediaRecorderExport(params: {
   scenes: SceneItem[];
   totalDuration: number;
   audioBase64: string | null;
+  bgmBase64: string | null;
+  bgmVolume: number;
   width: number;
   height: number;
   fps: number;
   onProgress: (p: ExportProgress) => void;
 }): Promise<ExportResult> {
-  const { scenes, totalDuration, audioBase64, width, height, fps, onProgress } = params;
+  const { scenes, totalDuration, audioBase64, bgmBase64, bgmVolume, width, height, fps, onProgress } =
+    params;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -231,15 +336,32 @@ async function fallbackMediaRecorderExport(params: {
 
   const stream = canvas.captureStream(fps);
   let audioCtx: AudioContext | null = null;
-  let sourceNode: AudioBufferSourceNode | null = null;
+  const startedSources: AudioBufferSourceNode[] = [];
 
-  if (audioBase64) {
+  if (audioBase64 || bgmBase64) {
     audioCtx = new AudioContext();
-    const decoded = await audioCtx.decodeAudioData(base64ToArrayBuffer(audioBase64));
     const dest = audioCtx.createMediaStreamDestination();
-    sourceNode = audioCtx.createBufferSource();
-    sourceNode.buffer = decoded;
-    sourceNode.connect(dest);
+
+    if (audioBase64) {
+      const decoded = await audioCtx.decodeAudioData(base64ToArrayBuffer(audioBase64));
+      const src = audioCtx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(dest);
+      startedSources.push(src);
+    }
+
+    if (bgmBase64) {
+      const decodedBgm = await audioCtx.decodeAudioData(base64ToArrayBuffer(bgmBase64));
+      const bgmSrc = audioCtx.createBufferSource();
+      bgmSrc.buffer = decodedBgm;
+      bgmSrc.loop = true;
+      const gain = audioCtx.createGain();
+      gain.gain.value = bgmVolume;
+      bgmSrc.connect(gain);
+      gain.connect(dest);
+      startedSources.push(bgmSrc);
+    }
+
     dest.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
   }
 
@@ -255,7 +377,7 @@ async function fallbackMediaRecorderExport(params: {
 
   const recorder = new MediaRecorder(stream, {
     ...(selectedType ? { mimeType: selectedType } : {}),
-    videoBitsPerSecond: 3_500_000,
+    videoBitsPerSecond: 5_000_000,
   });
 
   const chunks: BlobPart[] = [];
@@ -270,7 +392,7 @@ async function fallbackMediaRecorderExport(params: {
   });
 
   recorder.start(500);
-  if (sourceNode) sourceNode.start(0);
+  startedSources.forEach((s) => s.start(0));
 
   const startMs = performance.now();
   await new Promise<void>((resolve) => {
@@ -305,7 +427,7 @@ async function fallbackMediaRecorderExport(params: {
 
   return {
     blob,
-    filename: `man-utd-vs-crystal-palace-9x16.${ext}`,
+    filename: `bayern-munchen-2026-9x16-720p.${ext}`,
     mimeType: blob.type,
   };
 }
@@ -314,28 +436,50 @@ export async function exportAnimatedVideo(params: {
   scenes: SceneItem[];
   totalDuration: number;
   audioBase64: string | null;
+  bgmBase64?: string | null;
+  bgmVolume?: number;
   onProgress: (p: ExportProgress) => void;
 }): Promise<ExportResult> {
+  const fps = 30;
   const width = 720;
   const height = 1280;
-  const fps = 30;
+  const bgmBase64 = params.bgmBase64 ?? null;
+  const bgmVolume = params.bgmVolume ?? 0.16;
 
+  params.onProgress({
+    phase: "preparing",
+    percent: 2,
+    label: "Memuat cutout pemain Bayern & aset 720p...",
+  });
+  await preloadAllScenePhotos(params.scenes);
+
+  // Native 720x1280 (9:16 720p) WebCodecs MP4 with Instagram H.264 + AAC-LC fastStart
   try {
     const mp4 = await tryWebCodecsMp4Export({
-      ...params,
+      scenes: params.scenes,
+      totalDuration: params.totalDuration,
+      audioBase64: params.audioBase64,
+      bgmBase64,
+      bgmVolume,
       width,
       height,
       fps,
+      onProgress: params.onProgress,
     });
     if (mp4) return mp4;
   } catch (err) {
-    console.warn("WebCodecs fast MP4 export fell back to MediaRecorder:", err);
+    console.warn(`WebCodecs MP4 export ${width}x${height} fallback:`, err);
   }
 
   return fallbackMediaRecorderExport({
-    ...params,
+    scenes: params.scenes,
+    totalDuration: params.totalDuration,
+    audioBase64: params.audioBase64,
+    bgmBase64,
+    bgmVolume,
     width,
     height,
     fps,
+    onProgress: params.onProgress,
   });
 }

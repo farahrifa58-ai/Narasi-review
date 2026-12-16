@@ -1,5 +1,9 @@
-import { useEffect, useRef } from "react";
-import { renderVideoFrame } from "../canvas/renderSceneFrame";
+import { useEffect, useRef, useState } from "react";
+import {
+  preloadAllScenePhotos,
+  renderVideoFrame,
+  subscribeImageUpdates,
+} from "../canvas/renderSceneFrame";
 import { getActiveSceneAtTime, SceneItem } from "../data/scenesData";
 
 interface ScenePreviewCanvasProps {
@@ -15,6 +19,17 @@ export function ScenePreviewCanvas({
   totalDuration,
 }: ScenePreviewCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [imgTick, setImgTick] = useState(0);
+
+  useEffect(() => {
+    void preloadAllScenePhotos(scenes);
+  }, [scenes]);
+
+  useEffect(() => {
+    return subscribeImageUpdates(() => {
+      setImgTick((t) => t + 1);
+    });
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -33,7 +48,7 @@ export function ScenePreviewCanvas({
       currentTime,
       totalDuration
     );
-  }, [scenes, currentTime, totalDuration]);
+  }, [scenes, currentTime, totalDuration, imgTick]);
 
   return (
     <div className="relative mx-auto w-full max-w-[360px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 shadow-sm aspect-[9/16]">

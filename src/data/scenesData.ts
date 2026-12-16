@@ -1,29 +1,17 @@
 export type SceneVisualType =
-  | "mu-shock-graph"
-  | "tactical-notes"
-  | "match-spotlight"
-  | "why-lost-triad"
-  | "palace-high-press"
-  | "weakness-radar"
-  | "midfield-turnover"
-  | "palace-counter-arrows"
-  | "reason-one-finishing"
-  | "possession-trap"
-  | "rushed-shot-wide"
-  | "crowded-box-save"
-  | "reason-two-transition"
-  | "wingback-overlap"
-  | "open-flank-hazard"
-  | "fast-break-duel"
-  | "reason-three-tempo"
-  | "low-block-wall"
-  | "sideways-passing"
-  | "blocked-penetration"
-  | "not-the-end-dawn"
-  | "alarm-composure"
-  | "compact-back-four"
-  | "fan-poll-backdrop"
-  | "three-factors-choice";
+  | "date-map-arc"
+  | "hero-cutout-right"
+  | "photo-stamp"
+  | "quote-card"
+  | "why-question-card"
+  | "player-spotlight"
+  | "duo-assist-card"
+  | "stat-bars-race"
+  | "tactical-radar"
+  | "checklist-bars"
+  | "ucl-results-timeline"
+  | "closing-poll"
+  | "outro-brand";
 
 export interface SceneItem {
   id: number;
@@ -33,6 +21,16 @@ export interface SceneItem {
   title: string;
   subtitle: string;
   visualType: SceneVisualType;
+  playerName?: string;
+  photoUrl?: string;
+  secondaryPlayerName?: string;
+  secondaryPhotoUrl?: string;
+  backdropUrl?: string;
+  stampText?: string;
+  watermarkText?: string;
+  quoteSource?: string;
+  isCutout?: boolean;
+  isFullBody?: boolean;
 }
 
 export interface SegmentTiming {
@@ -42,272 +40,481 @@ export interface SegmentTiming {
   duration: number;
 }
 
+export const DOCUMENTARY_TOPIC =
+  "Dokumenter Review Performa FC Bayern München Akhir 2026: Tren Menurun & Badai Cedera";
+
 export const DEFAULT_STYLE_PROMPT =
-  "Bacakan dengan gaya narator konten video pendek sepak bola berbahasa Indonesia yang mengalir, ekspresif, tegas, dan natural seperti sedang ngobrol santai dengan sesama pecinta bola. Pertahankan tempo hidup sekitar 90 detik, beri jeda singkat di setiap elipsis (...), tekankan kata penting secara wajar, tarik napas alami antarkalimat, dan hindari nada datar atau kaku seperti robot.";
+  "Bacakan naskah dokumenter sepak bola FC Bayern München akhir 2026 dengan gaya narator dokumenter sepak bola modern berbahasa Indonesia yang hangat, berwibawa, tenang, mengalir alami seperti bercerita, beri jeda natural di tanda elipsis (...), tidak terburu-buru dan tidak kaku seperti robot.";
 
 export const DEFAULT_PARAGRAPHS: string[] = [
-  "Manchester United kembali menelan pil pahit saat menghadapi Crystal Palace... dan jujur saja, kekalahan ini meninggalkan banyak catatan penting. Mari kita bedah review pertandingannya... sekaligus cari tahu kenapa United bisa kalah.",
-  "Dari awal laga, Crystal Palace tampil sangat disiplin dan berani menekan. Mereka tahu betul titik lemah United... jadi setiap kali United kehilangan bola di area tengah atau sayap, transisi balik Palace langsung berbahaya dan terarah.",
-  "Alasan pertama kenapa United kalah adalah efektivitas serangan. Penguasaan bola atau percobaan tembakan saja tidak cukup... kalau penyelesaian akhir masih terburu-buru dan kurang tajam saat masuk ke kotak penalti lawan.",
-  "Alasan kedua, celah di transisi bertahan dan koordinasi lini belakang. Ketika bek sayap ikut naik membantu serangan... ruang di belakang sering kali terbuka dan dimanfaatkan serangan balik cepat Crystal Palace.",
-  "Alasan ketiga, tempo permainan yang mudah terbaca. Saat buntu membongkar blok rendah lawan, aliran bola sering melambat dan terlalu banyak umpan menyamping yang gagal memecah pertahanan.",
-  "Kekalahan ini bukan akhir segalanya... tapi jelas jadi alarm keras bahwa konsistensi, ketenangan di momen krusial, dan kedisiplinan bertahan harus segera dibenahi.",
-  "Kalau menurutmu, faktor terbesar kekalahan Manchester United semalam ada di mana... penyelesaian akhir, transisi bertahan, atau taktik?",
+  "Tiga kekalahan menyakitkan dalam tiga pekan... dan gawang Bayern kebobolan delapan gol hanya dalam dua laga terakhir. Dari tim yang tak tersentuh di awal musim... Die Roten kini terperosok ke peringkat empat Bundesliga dengan 26 poin.",
+  "Padahal, pasukan Vincent Kompany sempat tampil meyakinkan pada awal November... menaklukkan Atlético Madrid dua nol di Liga Champions, bahkan menghajar Hertha Berlin enam satu di DFB-Pokal. Namun memasuki Desember, intensitas mereka merosot tajam.",
+  "Pangkal masalahnya ada di ruang perawatan yang penuh sesak. Mesin gol utama Harry Kane absen panjang usai operasi ligamen pergelangan kaki... sementara kapten Manuel Neuer juga menepi pascaoperasi kaki.",
+  "Badai cedera terus menjalar ke lini tengah dan sektor kreatif. Jamal Musiala absen berminggu-minggu akibat cedera otot... Konrad Laimer menepi sekitar tiga bulan... sementara Michael Olise dan Ismaël Saibari berjuang memulihkan cedera kaki.",
+  "Di lini belakang, Kompany nyaris kehabisan pilihan. Kiper muda Jonas Urbig mengalami cedera kepala, kondisi Dayot Upamecano masih diragukan karena lututnya... sehingga Kim Min-jae dan Aleksandar Pavlović harus memikul beban berat.",
+  "Dampaknya langsung terasa di semua kompetisi. Usai kalah dua satu di markas Lille dan menang tipis satu nol atas Paderborn... Bayern tumbang tiga lima dari Slavia Prague di Allianz Arena, lalu ditekuk Hoffenheim tiga satu.",
+  "Kini tumpuan Kompany bertumpu pada Joshua Kimmich dan Luis Díaz, dibantu Serge Gnabry serta Alphonso Davies yang baru pulih dari cedera, plus talenta muda Lennart Karl jelang laga terakhir kontra Werder Bremen.",
+  "Peringkat empat klasemen, pertahanan rapuh, dan skuad yang digerogoti cedera. Menurutmu, apakah penurunan Bayern ini murni karena badai cedera... atau taktik berisiko tinggi Kompany yang mulai terbaca lawan?",
 ];
 
 export const VOICE_OPTIONS = [
-  { id: "Puck", label: "Puck — Lively & Conversational", desc: "Energetik, santai, cocok untuk video review singkat" },
-  { id: "Fenrir", label: "Fenrir — Expressive & Firm", desc: "Tegas, bertenaga, dramatis di momen analisis" },
-  { id: "Charon", label: "Charon — Deep Analyst", desc: "Berat, berwibawa, cocok untuk bedah taktik" },
-  { id: "Kore", label: "Kore — Crisp Storyteller", desc: "Jernih, artikulatif, tempo stabil" },
-  { id: "Zephyr", label: "Zephyr — Warm & Smooth", desc: "Hangat, mengalir alami seperti obrolan" },
+  { id: "Fenrir", label: "Fenrir — Deep Documentary Narrator (Upload Aktif)", desc: "Tegas, berwibawa, tempo santai dokumenter alami" },
+  { id: "Charon", label: "Charon — Warm Documentary Baritone", desc: "Baritone hangat dan mengalir mantap" },
+  { id: "Puck", label: "Puck — Lively & Conversational", desc: "Tempo lebih hidup dan dinamis" },
+  { id: "Kore", label: "Kore — Crisp Editorial", desc: "Artikulatif dan jernih" },
+  { id: "Zephyr", label: "Zephyr — Warm Storyteller", desc: "Hangat dan mengalir santai" },
 ] as const;
 
+export const BUNDLED_AUDIO_URL = "/assets/aistudio/bayern-voiceover-fenrir_2f27c67c.wav";
+export const BUNDLED_BGM_URL = "/assets/audio/documentary-bgm.wav";
+export const BUNDLED_AUDIO_DURATION = 115.84;
+
+export const BUNDLED_SEGMENT_TIMINGS: SegmentTiming[] = [
+  { paragraphIndex: 0, startTime: 0.0, endTime: 17.2, duration: 17.2 },
+  { paragraphIndex: 1, startTime: 17.2, endTime: 34.25, duration: 17.05 },
+  { paragraphIndex: 2, startTime: 34.25, endTime: 47.75, duration: 13.5 },
+  { paragraphIndex: 3, startTime: 47.75, endTime: 62.45, duration: 14.7 },
+  { paragraphIndex: 4, startTime: 62.45, endTime: 77.15, duration: 14.7 },
+  { paragraphIndex: 5, startTime: 77.15, endTime: 90.7, duration: 13.55 },
+  { paragraphIndex: 6, startTime: 90.7, endTime: 103.05, duration: 12.35 },
+  { paragraphIndex: 7, startTime: 103.05, endTime: 115.84, duration: 12.79 },
+];
+
+export const PLAYER_PHOTO_MAP: Record<string, string> = {
+  "Harry Kane": "/assets/players/bayern_harry_kane_cutout.png",
+  "Vincent Kompany": "/assets/players/bayern_vincent_kompany_cutout.png",
+  "Vincent Kompany (Close)": "/assets/players/bayern_vincent_kompany_close_cutout.png",
+  "Manuel Neuer": "/assets/players/bayern_manuel_neuer_cutout.png",
+  "Jamal Musiala": "/assets/players/bayern_jamal_musiala_cutout.png",
+  "Konrad Laimer": "/assets/players/bayern_konrad_laimer_cutout.png",
+  "Michael Olise": "/assets/players/bayern_michael_olise_cutout.png",
+  "Jonas Urbig": "/assets/players/bayern_jonas_urbig_cutout.png",
+  "Dayot Upamecano": "/assets/players/bayern_dayot_upamecano_red_cutout.png",
+  "Kim Min-jae": "/assets/players/bayern_kim_min_jae_cutout.png",
+  "Aleksandar Pavlović": "/assets/players/bayern_aleksandar_pavlovic_cutout.png",
+  "Joshua Kimmich": "/assets/players/bayern_joshua_kimmich_cutout.png",
+  "Luis Díaz": "/assets/players/bayern_luis_diaz_cutout.png",
+  "Serge Gnabry": "/assets/players/bayern_serge_gnabry_cutout.png",
+  "Alphonso Davies": "/assets/players/bayern_alphonso_davies_cutout.png",
+  "Logo FC Bayern": "/assets/players/fc_bayern_crest.png",
+  "Logo Bundesliga": "/assets/players/bundesliga_logo.png",
+  "Allianz Arena": "/assets/players/allianz_arena.jpg",
+  "Ruang Ganti Allianz": "/assets/players/allianz_locker.jpg",
+};
+
 export const INITIAL_SCENES: SceneItem[] = [
-  // Paragraph 0 (Intro: 4 scenes)
+  // Bagian 0 — Hook krisis performa & peringkat #4 Bundesliga
   {
     id: 1,
     paragraphIndex: 0,
     startTime: 0.0,
-    kicker: "PEMBUKA:",
-    title: "PIL PAHIT KEKALAHAN!",
-    subtitle: "Manchester United kembali menelan pil pahit saat menghadapi Crystal Palace...",
-    visualType: "mu-shock-graph",
+    kicker: "REVIEW AKHIR 2026 · SEMUA KOMPETISI",
+    title: "8 GOL BOBOL. 2 LAGA.",
+    subtitle: "Tiga kekalahan menyakitkan dalam tiga pekan... dan gawang Bayern kebobolan delapan gol hanya dalam dua laga terakhir.",
+    visualType: "hero-cutout-right",
+    playerName: "Harry Kane",
+    photoUrl: "/assets/players/bayern_harry_kane_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "08",
+    stampText: "KRISIS!",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 2,
     paragraphIndex: 0,
-    startTime: 4.0,
-    kicker: "CATATAN LAGA:",
-    title: "BANYAK PR PENTING!",
-    subtitle: "...dan jujur saja, kekalahan ini meninggalkan banyak catatan penting.",
-    visualType: "tactical-notes",
+    startTime: 8.6,
+    kicker: "KLASEMEN BUNDESLIGA · DESEMBER 2026",
+    title: "TREN MENURUN DIE ROTEN",
+    subtitle: "Dari tim yang tak tersentuh di awal musim... Die Roten kini terperosok ke peringkat empat Bundesliga",
+    visualType: "ucl-results-timeline",
+    playerName: "Logo FC Bayern",
+    photoUrl: "/assets/players/fc_bayern_crest.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "#4",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 3,
     paragraphIndex: 0,
-    startTime: 7.8,
-    kicker: "BEDAH LAGA:",
-    title: "REVIEW PERTANDINGAN!",
-    subtitle: "Mari kita bedah review pertandingannya...",
-    visualType: "match-spotlight",
-  },
-  {
-    id: 4,
-    paragraphIndex: 0,
-    startTime: 10.8,
-    kicker: "FOKUS UTAMA:",
-    title: "KENAPA UNITED KALAH?",
-    subtitle: "...sekaligus cari tahu kenapa United bisa kalah.",
-    visualType: "why-lost-triad",
+    startTime: 11.1,
+    kicker: "PEKAN KE-13 · BUNDESLIGA 2026/27",
+    title: "TERPEROSOK KE POSISI #4",
+    subtitle: "dengan 26 poin di papan klasemen sementara.",
+    visualType: "stat-bars-race",
+    playerName: "Vincent Kompany",
+    photoUrl: "/assets/players/bayern_vincent_kompany_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "26 POIN #4",
+    isCutout: true,
+    isFullBody: true,
   },
 
-  // Paragraph 1 (Palace pressing & turnovers: 4 scenes)
+  // Bagian 1 — Awal kuat November sebelum merosot di Desember
+  {
+    id: 4,
+    paragraphIndex: 1,
+    startTime: 17.2,
+    kicker: "PELATIH KEPALA · FC BAYERN MÜNCHEN",
+    title: "UJIAN BERAT VINCENT KOMPANY",
+    subtitle: "Padahal, pasukan Vincent Kompany sempat tampil meyakinkan pada awal November...",
+    visualType: "hero-cutout-right",
+    playerName: "Vincent Kompany",
+    photoUrl: "/assets/players/bayern_vincent_kompany_close_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "2026",
+    stampText: "KOMPANY",
+    isCutout: true,
+    isFullBody: false,
+  },
   {
     id: 5,
     paragraphIndex: 1,
-    startTime: 13.8,
-    kicker: "AWAL LAGA:",
-    title: "PALACE TAMPIL DISIPLIN!",
-    subtitle: "Dari awal laga, Crystal Palace tampil sangat disiplin dan berani menekan.",
-    visualType: "palace-high-press",
+    startTime: 22.0,
+    kicker: "NOV – DES 2026 · LIGA CHAMPIONS & DFB-POKAL",
+    title: "DARI MADRID KE KRISIS DESEMBER",
+    subtitle: "menaklukkan Atlético Madrid dua nol di Liga Champions, bahkan menghajar Hertha Berlin enam satu di DFB-Pokal.",
+    visualType: "date-map-arc",
+    playerName: "Allianz Arena",
+    photoUrl: "/assets/players/allianz_arena.jpg",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "2026/27",
   },
   {
     id: 6,
     paragraphIndex: 1,
-    startTime: 17.6,
-    kicker: "TAKTIK LAWAN:",
-    title: "BACA TITIK LEMAH MU!",
-    subtitle: "Mereka tahu betul titik lemah United...",
-    visualType: "weakness-radar",
+    startTime: 29.2,
+    kicker: "PENURUNAN PERFORMA · DESEMBER 2026",
+    title: "INTENSITAS BAYERN MEROSOT TAJAM",
+    subtitle: "Namun memasuki Desember, intensitas mereka merosot tajam.",
+    visualType: "quote-card",
+    playerName: "Vincent Kompany",
+    photoUrl: "/assets/players/bayern_vincent_kompany_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    quoteSource: "ANALISIS TAKTIK · DESEMBER 2026",
+    isCutout: true,
+    isFullBody: true,
   },
+
+  // Bagian 2 — Ruang perawatan penuh: Harry Kane & Manuel Neuer
   {
     id: 7,
-    paragraphIndex: 1,
-    startTime: 20.8,
-    kicker: "HILANG BOLA:",
-    title: "TERJEBAK DI TENGAH & SAYAP!",
-    subtitle: "...jadi setiap kali United kehilangan bola di area tengah atau sayap,",
-    visualType: "midfield-turnover",
+    paragraphIndex: 2,
+    startTime: 34.25,
+    kicker: "AKAR MASALAH · BADAI CEDERA",
+    title: "RUANG PERAWATAN PENUH SESAK",
+    subtitle: "Pangkal masalahnya ada di ruang perawatan yang penuh sesak.",
+    visualType: "photo-stamp",
+    playerName: "Harry Kane",
+    photoUrl: "/assets/players/bayern_harry_kane_cutout.png",
+    backdropUrl: "/assets/players/allianz_locker.jpg",
+    stampText: "BADAI CEDERA",
+    quoteSource: "SÄBENER STRASSE · MÜNCHEN",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 8,
-    paragraphIndex: 1,
-    startTime: 24.6,
-    kicker: "TRANSISI BALIK:",
-    title: "PALACE LANGSUNG BERBAHAYA!",
-    subtitle: "transisi balik Palace langsung berbahaya dan terarah.",
-    visualType: "palace-counter-arrows",
+    paragraphIndex: 2,
+    startTime: 37.95,
+    kicker: "PENYERANG UTAMA · OPERASI ANKLE",
+    title: "HARRY KANE ABSEN PANJANG",
+    subtitle: "Mesin gol utama Harry Kane absen panjang usai operasi ligamen pergelangan kaki...",
+    visualType: "player-spotlight",
+    playerName: "Harry Kane",
+    photoUrl: "/assets/players/bayern_harry_kane_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "09",
+    stampText: "ABSEN LAMA",
+    isCutout: true,
+    isFullBody: true,
   },
-
-  // Paragraph 2 (Alasan 1 - Efektivitas serangan: 4 scenes)
   {
     id: 9,
     paragraphIndex: 2,
-    startTime: 28.2,
-    kicker: "ALASAN PERTAMA:",
-    title: "EFEKTIVITAS SERANGAN!",
-    subtitle: "Alasan pertama kenapa United kalah adalah efektivitas serangan.",
-    visualType: "reason-one-finishing",
+    startTime: 42.35,
+    kicker: "KAPTEN & KIPER UTAMA · OPERASI KAKI",
+    title: "MANUEL NEUER IKUT MENEPI",
+    subtitle: "sementara kapten Manuel Neuer juga menepi pascaoperasi kaki.",
+    visualType: "player-spotlight",
+    playerName: "Manuel Neuer",
+    photoUrl: "/assets/players/bayern_manuel_neuer_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "01",
+    stampText: "CEDERA KAKI",
+    isCutout: true,
+    isFullBody: true,
   },
+
+  // Bagian 3 — Lini tengah & sayap kreatif: Musiala, Laimer, Olise & Saibari
   {
     id: 10,
-    paragraphIndex: 2,
-    startTime: 32.0,
-    kicker: "STATISTIK SEMU:",
-    title: "DOMINASI BOLA TAK CUKUP!",
-    subtitle: "Penguasaan bola atau percobaan tembakan saja tidak cukup...",
-    visualType: "possession-trap",
+    paragraphIndex: 3,
+    startTime: 47.75,
+    kicker: "SEKTOR KREATIF & GELANDANG · DAFTAR CEDERA",
+    title: "MOTOR KREATIF IKUT TUMBANG",
+    subtitle: "Badai cedera terus menjalar ke lini tengah dan sektor kreatif. Jamal Musiala absen berminggu-minggu akibat cedera otot...",
+    visualType: "checklist-bars",
+    playerName: "Jamal Musiala",
+    photoUrl: "/assets/players/bayern_jamal_musiala_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 11,
-    paragraphIndex: 2,
-    startTime: 35.8,
-    kicker: "FINISHING PANIK:",
-    title: "MASIH TERBURU-BURU!",
-    subtitle: "...kalau penyelesaian akhir masih terburu-buru dan kurang tajam",
-    visualType: "rushed-shot-wide",
+    paragraphIndex: 3,
+    startTime: 55.0,
+    kicker: "GELANDANG BERTENAGA · OPERASI ANKLE",
+    title: "KONRAD LAIMER ABSEN 3 BULAN",
+    subtitle: "Konrad Laimer menepi sekitar tiga bulan...",
+    visualType: "player-spotlight",
+    playerName: "Konrad Laimer",
+    photoUrl: "/assets/players/bayern_konrad_laimer_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "27",
+    stampText: "3 BULAN OUT",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 12,
-    paragraphIndex: 2,
-    startTime: 39.6,
-    kicker: "KOTAK PENALTI:",
-    title: "KURANG TAJAM DI GAWANG!",
-    subtitle: "saat masuk ke kotak penalti lawan.",
-    visualType: "crowded-box-save",
+    paragraphIndex: 3,
+    startTime: 57.6,
+    kicker: "SEKTOR SAYAP · KENDALA KEBUGARAN",
+    title: "OLISE & SAIBARI CEDERA KAKI",
+    subtitle: "sementara Michael Olise dan Ismaël Saibari berjuang memulihkan cedera kaki.",
+    visualType: "player-spotlight",
+    playerName: "Michael Olise",
+    photoUrl: "/assets/players/bayern_michael_olise_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "17",
+    stampText: "TAK FIT 100%",
+    isCutout: true,
+    isFullBody: true,
   },
 
-  // Paragraph 3 (Alasan 2 - Transisi bertahan & bek sayap: 4 scenes)
+  // Bagian 4 — Lini belakang & kiper darurat: Urbig, Upamecano, Kim Min-jae & Pavlović
   {
     id: 13,
-    paragraphIndex: 3,
-    startTime: 42.6,
-    kicker: "ALASAN KEDUA:",
-    title: "CELAH TRANSISI BERTAHAN!",
-    subtitle: "Alasan kedua, celah di transisi bertahan dan koordinasi lini belakang.",
-    visualType: "reason-two-transition",
+    paragraphIndex: 4,
+    startTime: 62.45,
+    kicker: "POS KIPER DARURAT · CEDERA KEPALA",
+    title: "JONAS URBIG CEDERA KEPALA",
+    subtitle: "Di lini belakang, Kompany nyaris kehabisan pilihan. Kiper muda Jonas Urbig mengalami cedera kepala,",
+    visualType: "duo-assist-card",
+    playerName: "Jonas Urbig",
+    photoUrl: "/assets/players/bayern_jonas_urbig_cutout.png",
+    secondaryPlayerName: "Manuel Neuer",
+    secondaryPhotoUrl: "/assets/players/bayern_manuel_neuer_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "KRISIS KIPER",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 14,
-    paragraphIndex: 3,
-    startTime: 46.8,
-    kicker: "OVERLAP SAYAP:",
-    title: "BEK SAYAP IKUT NAIK!",
-    subtitle: "Ketika bek sayap ikut naik membantu serangan...",
-    visualType: "wingback-overlap",
+    paragraphIndex: 4,
+    startTime: 68.95,
+    kicker: "JANTUNG PERTAHANAN · MASALAH LUTUT",
+    title: "UPAMECANO MASIH DIRAGUKAN",
+    subtitle: "kondisi Dayot Upamecano masih diragukan karena lututnya...",
+    visualType: "player-spotlight",
+    playerName: "Dayot Upamecano",
+    photoUrl: "/assets/players/bayern_dayot_upamecano_red_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "02",
+    stampText: "CEDERA LUTUT",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 15,
-    paragraphIndex: 3,
-    startTime: 50.2,
-    kicker: "RUANG KOSONG:",
-    title: "BELAKANG TERBUKA LEBAR!",
-    subtitle: "...ruang di belakang sering kali terbuka",
-    visualType: "open-flank-hazard",
-  },
-  {
-    id: 16,
-    paragraphIndex: 3,
-    startTime: 53.4,
-    kicker: "SERANGAN KILAT:",
-    title: "DISERANG BALIK PALACE!",
-    subtitle: "dan dimanfaatkan serangan balik cepat Crystal Palace.",
-    visualType: "fast-break-duel",
+    paragraphIndex: 4,
+    startTime: 72.5,
+    kicker: "ROTASI TIPIS · KELELAHAN SKUAD",
+    title: "BEBAN BERAT KIM & PAVLOVIĆ",
+    subtitle: "sehingga Kim Min-jae dan Aleksandar Pavlović harus memikul beban berat.",
+    visualType: "duo-assist-card",
+    playerName: "Kim Min-jae",
+    photoUrl: "/assets/players/bayern_kim_min_jae_cutout.png",
+    secondaryPlayerName: "Aleksandar Pavlović",
+    secondaryPhotoUrl: "/assets/players/bayern_aleksandar_pavlovic_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "OVERLOAD",
+    isCutout: true,
+    isFullBody: false,
   },
 
-  // Paragraph 4 (Alasan 3 - Tempo & blok rendah: 4 scenes)
+  // Bagian 5 — Hasil buruk semua kompetisi Nov-Des 2026
+  {
+    id: 16,
+    paragraphIndex: 5,
+    startTime: 77.15,
+    kicker: "KELEMAHAN TRANSISI · SEMUA KOMPETISI",
+    title: "CELAH GARIS TINGGI KOMPANY",
+    subtitle: "Dampaknya langsung terasa di semua kompetisi.",
+    visualType: "tactical-radar",
+    playerName: "Dayot Upamecano",
+    photoUrl: "/assets/players/bayern_dayot_upamecano_red_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    isCutout: true,
+    isFullBody: true,
+  },
   {
     id: 17,
-    paragraphIndex: 4,
-    startTime: 57.0,
-    kicker: "ALASAN KETIGA:",
-    title: "TEMPO MUDAH TERBACA!",
-    subtitle: "Alasan ketiga, tempo permainan yang mudah terbaca.",
-    visualType: "reason-three-tempo",
+    paragraphIndex: 5,
+    startTime: 80.65,
+    kicker: "HASIL LIMA LAGA · NOV–DES 2026",
+    title: "DAMPAKNYA DI LIMA LAGA TERAKHIR",
+    subtitle: "Usai kalah dua satu di markas Lille dan menang tipis satu nol atas Paderborn...",
+    visualType: "ucl-results-timeline",
+    playerName: "Logo FC Bayern",
+    photoUrl: "/assets/players/fc_bayern_crest.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    watermarkText: "3K",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 18,
-    paragraphIndex: 4,
-    startTime: 60.6,
-    kicker: "BLOK RENDAH:",
-    title: "BUNTU BONGKAR PERTAHANAN!",
-    subtitle: "Saat buntu membongkar blok rendah lawan,",
-    visualType: "low-block-wall",
+    paragraphIndex: 5,
+    startTime: 84.4,
+    kicker: "LIGA CHAMPIONS · ALLIANZ ARENA",
+    title: "DIPERMALUKAN SLAVIA PRAGUE 3-5",
+    subtitle: "Bayern tumbang tiga lima dari Slavia Prague di Allianz Arena,",
+    visualType: "photo-stamp",
+    playerName: "Aleksandar Pavlović",
+    photoUrl: "/assets/players/bayern_aleksandar_pavlovic_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "KALAH 3-5",
+    quoteSource: "ALLIANZ ARENA · UEFA CHAMPIONS LEAGUE",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 19,
-    paragraphIndex: 4,
-    startTime: 63.8,
-    kicker: "ALIRAN BOLA:",
-    title: "TERLALU BANYAK UMPAN SAMPING!",
-    subtitle: "aliran bola sering melambat dan terlalu banyak umpan menyamping",
-    visualType: "sideways-passing",
-  },
-  {
-    id: 20,
-    paragraphIndex: 4,
-    startTime: 67.8,
-    kicker: "HASIL AKHIR:",
-    title: "GAGAL PECAH PERTAHANAN!",
-    subtitle: "yang gagal memecah pertahanan.",
-    visualType: "blocked-penetration",
+    paragraphIndex: 5,
+    startTime: 87.65,
+    kicker: "RAPUHNYA KEBOBOLAN · 2 LAGA TERAKHIR",
+    title: "8 GOL BERSARANG DI GAWANG BAYERN",
+    subtitle: "lalu ditekuk Hoffenheim tiga satu.",
+    visualType: "stat-bars-race",
+    playerName: "Aleksandar Pavlović",
+    photoUrl: "/assets/players/bayern_aleksandar_pavlovic_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "BOBOL 8 GOL",
+    isCutout: true,
+    isFullBody: true,
   },
 
-  // Paragraph 5 (Evaluasi & alarm keras: 3 scenes)
+  // Bagian 6 — Tumpuan tersisa sebelum jeda musim dingin
+  {
+    id: 20,
+    paragraphIndex: 6,
+    startTime: 90.7,
+    kicker: "TUMPUAN SKUAD TERSISA · KIMMICH & DÍAZ",
+    title: "KIMMICH & LUIS DÍAZ JADI MOTOR",
+    subtitle: "Kini tumpuan Kompany bertumpu pada Joshua Kimmich dan Luis Díaz,",
+    visualType: "duo-assist-card",
+    playerName: "Joshua Kimmich",
+    photoUrl: "/assets/players/bayern_joshua_kimmich_cutout.png",
+    secondaryPlayerName: "Luis Díaz",
+    secondaryPhotoUrl: "/assets/players/bayern_luis_diaz_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "ANDALAN!",
+    isCutout: true,
+    isFullBody: true,
+  },
   {
     id: 21,
-    paragraphIndex: 5,
-    startTime: 70.6,
-    kicker: "EVALUASI TIM:",
-    title: "BUKAN AKHIR SEGALANYA!",
-    subtitle: "Kekalahan ini bukan akhir segalanya...",
-    visualType: "not-the-end-dawn",
+    paragraphIndex: 6,
+    startTime: 94.3,
+    kicker: "KEMBALINYA PEMAIN KUNCI · GNABRY & DAVIES",
+    title: "GNABRY & DAVIES BARU PULIH",
+    subtitle: "dibantu Serge Gnabry serta Alphonso Davies yang baru pulih dari cedera,",
+    visualType: "duo-assist-card",
+    playerName: "Serge Gnabry",
+    photoUrl: "/assets/players/bayern_serge_gnabry_cutout.png",
+    secondaryPlayerName: "Alphonso Davies",
+    secondaryPhotoUrl: "/assets/players/bayern_alphonso_davies_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "BARU PULIH",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 22,
-    paragraphIndex: 5,
-    startTime: 73.8,
-    kicker: "ALARM KERAS:",
-    title: "KONSISTENSI & KETENANGAN!",
-    subtitle: "tapi jelas jadi alarm keras bahwa konsistensi, ketenangan di momen krusial,",
-    visualType: "alarm-composure",
-  },
-  {
-    id: 23,
-    paragraphIndex: 5,
-    startTime: 78.2,
-    kicker: "WAJIB BENAHI:",
-    title: "KEDISIPLINAN BERTAHAN!",
-    subtitle: "dan kedisiplinan bertahan harus segera dibenahi.",
-    visualType: "compact-back-four",
+    paragraphIndex: 6,
+    startTime: 98.25,
+    kicker: "UJIAN TERAKHIR 2026 · VS WERDER BREMEN",
+    title: "LENNART KARL & MISI BREMEN",
+    subtitle: "plus talenta muda Lennart Karl jelang laga terakhir kontra Werder Bremen.",
+    visualType: "photo-stamp",
+    playerName: "Logo FC Bayern",
+    photoUrl: "/assets/players/fc_bayern_crest.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "PENENTUAN",
+    quoteSource: "BUNDESLIGA · KONTRA WERDER BREMEN",
+    isCutout: true,
+    isFullBody: true,
   },
 
-  // Paragraph 6 (Closing question: 2 scenes)
+  // Bagian 7 — Penutup & Poll Penonton
+  {
+    id: 23,
+    paragraphIndex: 7,
+    startTime: 103.05,
+    kicker: "POTRET KRITIS · DESEMBER 2026",
+    title: "POSISI #4 & BADAI CEDERA",
+    subtitle: "Peringkat empat klasemen, pertahanan rapuh, dan skuad yang digerogoti cedera.",
+    visualType: "stat-bars-race",
+    playerName: "Joshua Kimmich",
+    photoUrl: "/assets/players/bayern_joshua_kimmich_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    stampText: "EVALUASI!",
+    isCutout: true,
+    isFullBody: true,
+  },
   {
     id: 24,
-    paragraphIndex: 6,
-    startTime: 81.8,
-    kicker: "PENDAPAT KAMU:",
-    title: "FAKTOR TERBESAR DI MANA?",
-    subtitle: "Kalau menurutmu, faktor terbesar kekalahan Manchester United semalam ada di mana...",
-    visualType: "fan-poll-backdrop",
+    paragraphIndex: 7,
+    startTime: 108.3,
+    kicker: "TULIS PENDAPATMU · BADAI CEDERA VS TAKTIK",
+    title: "CEDERA ATAU TAKTIK KOMPANY?",
+    subtitle: "Menurutmu, apakah penurunan Bayern ini murni karena badai cedera...",
+    visualType: "closing-poll",
+    playerName: "Vincent Kompany",
+    photoUrl: "/assets/players/bayern_vincent_kompany_cutout.png",
+    secondaryPlayerName: "Harry Kane",
+    secondaryPhotoUrl: "/assets/players/bayern_harry_kane_cutout.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    isCutout: true,
+    isFullBody: true,
   },
   {
     id: 25,
-    paragraphIndex: 6,
-    startTime: 86.0,
-    kicker: "TULIS DI KOMENTAR:",
-    title: "FINISHING, TRANSISI, TAKTIK?",
-    subtitle: "penyelesaian akhir, transisi bertahan, atau taktik?",
-    visualType: "three-factors-choice",
+    paragraphIndex: 7,
+    startTime: 112.55,
+    kicker: "FC BAYERN MÜNCHEN · REVIEW 2026",
+    title: "TAKTIK BERISIKO TERBACA LAWAN?",
+    subtitle: "atau taktik berisiko tinggi Kompany yang mulai terbaca lawan?",
+    visualType: "outro-brand",
+    playerName: "Logo Bundesliga",
+    photoUrl: "/assets/players/bundesliga_logo.png",
+    secondaryPlayerName: "Logo FC Bayern",
+    secondaryPhotoUrl: "/assets/players/fc_bayern_crest.png",
+    backdropUrl: "/assets/players/allianz_arena.jpg",
+    isCutout: true,
+    isFullBody: true,
   },
 ];
 
-export const DEFAULT_TOTAL_DURATION = 90.0;
+export const DEFAULT_TOTAL_DURATION = 115.84;
 
 /**
- * Proportionally aligns all 25 scenes to exact spoken paragraph timings from Gemini TTS.
+ * Proportionally aligns all scenes to exact spoken paragraph timings from TTS.
  */
 export function syncScenesToParagraphTimings(
   scenes: SceneItem[],
@@ -347,7 +554,6 @@ export function syncScenesToParagraphTimings(
     });
   }
 
-  // Ensure strictly non-decreasing startTime
   for (let i = 1; i < updated.length; i++) {
     if (updated[i].startTime <= updated[i - 1].startTime) {
       updated[i].startTime = Number((updated[i - 1].startTime + 0.5).toFixed(2));
@@ -359,7 +565,7 @@ export function syncScenesToParagraphTimings(
 }
 
 /**
- * Scales all 25 scenes to a preset duration (90s, 50s, 25s).
+ * Scales all scenes to a preset duration (90s, 60s, etc.).
  */
 export function scaleScenesToDuration(
   scenes: SceneItem[],

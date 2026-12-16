@@ -1,30 +1,109 @@
 import { SceneItem } from "../data/scenesData";
 
-type KitType = "mu" | "palace" | "gk";
-type PoseType = "shocked" | "running" | "kicking" | "defending" | "pointing" | "frustrated" | "celebrating" | "diving";
-
-// Base coordinate system is 720 x 1280 (9:16 portrait).
 const BASE_W = 720;
 const BASE_H = 1280;
 
-const STAR_COORDS = Array.from({ length: 28 }, (_, i) => ({
-  x: ((i * 197 + 41) % 690) + 15,
-  y: ((i * 113 + 19) % 340) + 16,
-  r: (i % 3) * 0.9 + 1.2,
-  phase: i * 0.7,
-}));
+// Global CORS-safe image cache for real player cutouts & stadium photos
+const imageCache = new Map<string, HTMLImageElement>();
+const loadingPromises = new Map<string, Promise<HTMLImageElement | null>>();
+const featheredCutoutCache = new Map<string, HTMLCanvasElement>();
+const imageListeners = new Set<() => void>();
 
-const CROWD_DOTS = Array.from({ length: 170 }, (_, i) => {
-  const row = Math.floor(i / 28);
-  const col = i % 28;
-  const palette = ["#EF4444", "#FACC15", "#3B82F6", "#FFFFFF", "#F97316", "#38BDF8", "#E2E8F0"];
-  return {
-    x: 24 + col * 24.5 + (row % 2) * 11,
-    y: 446 + row * 24 + Math.sin(col * 0.23) * 10,
-    color: palette[(i * 7 + row * 3) % palette.length],
-    phase: i * 0.45,
-  };
-});
+export function subscribeImageUpdates(cb: () => void): () => void {
+  imageListeners.add(cb);
+  return () => imageListeners.delete(cb);
+}
+
+export function loadPhotoAsset(url?: string): Promise<HTMLImageElement | null> {
+  if (!url) return Promise.resolve(null);
+  const cached = imageCache.get(url);
+  if (cached && cached.complete && cached.naturalWidth > 0) {
+    return Promise.resolve(cached);
+  }
+  const existing = loadingPromises.get(url);
+  if (existing) return existing;
+
+  const promise = new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      imageCache.set(url, img);
+      loadingPromises.delete(url);
+      imageListeners.forEach((cb) => cb());
+      resolve(img);
+    };
+    img.onerror = () => {
+      loadingPromises.delete(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+
+  loadingPromises.set(url, promise);
+  return promise;
+}
+
+export async function preloadAllScenePhotos(scenes: SceneItem[]): Promise<void> {
+  const urls = new Set<string>();
+  for (const s of scenes) {
+    if (s.photoUrl) urls.add(s.photoUrl);
+    if (s.secondaryPhotoUrl) urls.add(s.secondaryPhotoUrl);
+    if (s.backdropUrl) urls.add(s.backdropUrl);
+  }
+  await Promise.all(Array.from(urls).map((u) => loadPhotoAsset(u)));
+}
+
+function getCachedPhoto(url?: string): HTMLImageElement | null {
+  if (!url) return null;
+  const cached = imageCache.get(url);
+  if (cached && cached.complete && cached.naturalWidth > 0) {
+    return cached;
+  }
+  void loadPhotoAsset(url);
+  return null;
+}
+
+function getFeatheredCutout(url: string, img: HTMLImageElement): HTMLCanvasElement | HTMLImageElement {
+  const cached = featheredCutoutCache.get(url);
+  if (cached) return cached;
+
+  if (typeof document === "undefined") return img;
+  const c = document.createElement("canvas");
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  const g = c.getContext("2d");
+  if (!g) return img;
+
+  g.drawImage(img, 0, 0);
+  // Feather bottom 16% cleanly so waist-up cutouts dissolve smoothly into dark navy scenes
+  g.globalCompositeOperation = "destination-out";
+  const fadeStart = c.height * 0.82;
+  const grad = g.createLinearGradient(0, fadeStart, 0, c.height);
+  grad.addColorStop(0, "rgba(0,0,0,0)");
+  grad.addColorStop(1, "rgba(0,0,0,1)");
+  g.fillStyle = grad;
+  g.fillRect(0, fadeStart, c.width, c.height - fadeStart);
+  g.globalCompositeOperation = "source-over";
+
+  featheredCutoutCache.set(url, c);
+  return c;
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function easeOutCubic(t: number): number {
+  const x = clamp01(t);
+  return 1 - Math.pow(1 - x, 3);
+}
+
+function easeOutBack(t: number): number {
+  const x = clamp01(t);
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
 
 function roundRectPath(
   ctx: CanvasRenderingContext2D,
@@ -48,11 +127,7 @@ function roundRectPath(
   ctx.closePath();
 }
 
-function wrapText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-): string[] {
+function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const words = text.trim().split(/\s+/);
   const lines: string[] = [];
   let current = "";
@@ -69,1021 +144,1331 @@ function wrapText(
   return lines;
 }
 
-function drawFootball(
+function drawCoverImage(
   ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
   x: number,
   y: number,
-  radius: number,
-  spinAngle: number
+  w: number,
+  h: number,
+  zoom = 1.0,
+  focusY = 0.22
 ) {
-  ctx.save();
-  // Ground shadow
-  ctx.fillStyle = "rgba(0, 0, 0, 0.25)";
-  ctx.beginPath();
-  ctx.ellipse(x, y + radius * 1.1, radius * 0.95, radius * 0.35, 0, 0, Math.PI * 2);
-  ctx.fill();
+  const imgAspect = img.naturalWidth / img.naturalHeight;
+  const boxAspect = w / h;
+  let drawW = w;
+  let drawH = h;
 
-  ctx.translate(x, y);
-  ctx.rotate(spinAngle);
-
-  // Ball sphere
-  ctx.fillStyle = "#FFFFFF";
-  ctx.beginPath();
-  ctx.arc(0, 0, radius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = "#0F172A";
-  ctx.stroke();
-
-  // Pentagon patches
-  ctx.fillStyle = "#0F172A";
-  for (let i = 0; i < 5; i++) {
-    const a = (i * Math.PI * 2) / 5;
-    const px = Math.cos(a) * radius * 0.62;
-    const py = Math.sin(a) * radius * 0.62;
-    ctx.beginPath();
-    ctx.arc(px, py, radius * 0.22, 0, Math.PI * 2);
-    ctx.fill();
+  if (imgAspect > boxAspect) {
+    drawH = h * zoom;
+    drawW = drawH * imgAspect;
+  } else {
+    drawW = w * zoom;
+    drawH = drawW / imgAspect;
   }
-  ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.28, 0, Math.PI * 2);
-  ctx.fill();
 
-  ctx.restore();
+  const dx = x + (w - drawW) * 0.5;
+  const dy = y + (h - drawH) * focusY;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
 }
 
-function drawCartoonPlayer(
+function drawEditorialBackdrop(
   ctx: CanvasRenderingContext2D,
-  opts: {
-    x: number;
-    y: number;
-    scale?: number;
-    kit: KitType;
-    pose: PoseType;
-    t: number;
-    facing?: 1 | -1;
-    number?: string;
-  }
-) {
-  const { x, y, scale = 1, kit, pose, t, facing = 1, number } = opts;
-
-  const kitColors =
-    kit === "mu"
-      ? { shirt: "#DC2626", trim: "#FFFFFF", shorts: "#FFFFFF", socks: "#0F172A", stripe: null }
-      : kit === "palace"
-      ? { shirt: "#1D4ED8", trim: "#FACC15", shorts: "#1E3A8A", socks: "#DC2626", stripe: "#DC2626" }
-      : { shirt: "#84CC16", trim: "#0F172A", shorts: "#166534", socks: "#84CC16", stripe: null };
-
-  const bob = pose === "running" ? Math.abs(Math.sin(t * 9)) * -10 : Math.sin(t * 3.5) * 3;
-  const legSwing = pose === "running" ? Math.sin(t * 9) * 18 : pose === "kicking" ? 26 : 0;
-
-  ctx.save();
-  ctx.translate(x, y + bob);
-  ctx.scale(scale * facing, scale);
-
-  if (pose === "diving") {
-    ctx.rotate(-0.65);
-  }
-
-  // Ground shadow
-  ctx.fillStyle = "rgba(0, 0, 0, 0.24)";
-  ctx.beginPath();
-  ctx.ellipse(0, 76 - bob * 0.5, 34, 11, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Legs & Boots
-  ctx.lineCap = "round";
-  // Left leg
-  ctx.strokeStyle = "#1E293B";
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.moveTo(-11, 36);
-  ctx.lineTo(-14 - legSwing * 0.5, 68);
-  ctx.stroke();
-
-  // Right leg
-  ctx.beginPath();
-  ctx.moveTo(11, 36);
-  ctx.lineTo(14 + legSwing * 0.65, 68 - (pose === "kicking" ? 16 : 0));
-  ctx.stroke();
-
-  // Socks highlight
-  ctx.strokeStyle = kitColors.socks;
-  ctx.lineWidth = 11;
-  ctx.beginPath();
-  ctx.moveTo(-12 - legSwing * 0.25, 52);
-  ctx.lineTo(-14 - legSwing * 0.5, 64);
-  ctx.moveTo(12 + legSwing * 0.35, 52 - (pose === "kicking" ? 8 : 0));
-  ctx.lineTo(14 + legSwing * 0.65, 64 - (pose === "kicking" ? 16 : 0));
-  ctx.stroke();
-
-  // Shoes
-  ctx.fillStyle = "#0F172A";
-  ctx.beginPath();
-  ctx.ellipse(-14 - legSwing * 0.5, 70, 9, 5, 0, 0, Math.PI * 2);
-  ctx.ellipse(15 + legSwing * 0.65, 70 - (pose === "kicking" ? 16 : 0), 9, 5, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Shorts
-  ctx.fillStyle = kitColors.shorts;
-  roundRectPath(ctx, -22, 18, 44, 24, 6);
-  ctx.fill();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = "#0F172A";
-  ctx.stroke();
-
-  // Torso / Jersey
-  ctx.fillStyle = kitColors.shirt;
-  roundRectPath(ctx, -24, -26, 48, 48, 12);
-  ctx.fill();
-  if (kitColors.stripe) {
-    ctx.fillStyle = kitColors.stripe;
-    ctx.fillRect(-10, -24, 9, 44);
-    ctx.fillRect(6, -24, 9, 44);
-  }
-  ctx.lineWidth = 2.8;
-  ctx.strokeStyle = "#0F172A";
-  ctx.stroke();
-
-  // Collar
-  ctx.fillStyle = kitColors.trim;
-  ctx.beginPath();
-  ctx.arc(0, -24, 9, 0, Math.PI);
-  ctx.fill();
-
-  if (number) {
-    ctx.fillStyle = "#FFFFFF";
-    ctx.font = "800 18px Outfit, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(number, 0, -2);
-  }
-
-  // Arms based on pose
-  ctx.strokeStyle = "#F5C6A5";
-  ctx.lineWidth = 10;
-  if (pose === "shocked" || pose === "frustrated") {
-    // Both hands clutching head!
-    ctx.beginPath();
-    ctx.moveTo(-22, -14);
-    ctx.quadraticCurveTo(-40, -34, -24, -56);
-    ctx.moveTo(22, -14);
-    ctx.quadraticCurveTo(40, -34, 24, -56);
-    ctx.stroke();
-  } else if (pose === "celebrating") {
-    ctx.beginPath();
-    ctx.moveTo(-22, -14);
-    ctx.lineTo(-36, -54);
-    ctx.moveTo(22, -14);
-    ctx.lineTo(36, -54);
-    ctx.stroke();
-  } else if (pose === "pointing") {
-    ctx.beginPath();
-    ctx.moveTo(-22, -14);
-    ctx.lineTo(-34, 6);
-    ctx.moveTo(22, -14);
-    ctx.lineTo(48, -22);
-    ctx.stroke();
-  } else {
-    const armSwing = Math.sin(t * 8) * 14;
-    ctx.beginPath();
-    ctx.moveTo(-22, -14);
-    ctx.lineTo(-32, 8 - armSwing * 0.4);
-    ctx.moveTo(22, -14);
-    ctx.lineTo(32, 8 + armSwing * 0.4);
-    ctx.stroke();
-  }
-
-  // Head
-  ctx.fillStyle = "#F5C6A5";
-  ctx.beginPath();
-  ctx.arc(0, -54, 27, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineWidth = 2.8;
-  ctx.strokeStyle = "#0F172A";
-  ctx.stroke();
-
-  // Hair cap
-  ctx.fillStyle = kit === "palace" ? "#1E293B" : "#3E2723";
-  ctx.beginPath();
-  ctx.arc(0, -61, 26, Math.PI * 1.05, Math.PI * 1.95);
-  ctx.closePath();
-  ctx.fill();
-
-  // Eyes
-  ctx.fillStyle = "#0F172A";
-  ctx.beginPath();
-  ctx.arc(-9, -54, 3.2, 0, Math.PI * 2);
-  ctx.arc(9, -54, 3.2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Eyebrows & Mouth expression
-  ctx.strokeStyle = "#0F172A";
-  ctx.lineWidth = 2.5;
-  if (pose === "shocked" || pose === "frustrated") {
-    // Worried eyebrows
-    ctx.beginPath();
-    ctx.moveTo(-15, -63);
-    ctx.lineTo(-5, -60);
-    ctx.moveTo(15, -63);
-    ctx.lineTo(5, -60);
-    ctx.stroke();
-    // Open O / wavy mouth
-    ctx.beginPath();
-    ctx.ellipse(0, -40, 6, 4.5, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    // Animated sweat drop
-    const sweatY = ((t * 32) % 14) - 66;
-    ctx.fillStyle = "#38BDF8";
-    ctx.beginPath();
-    ctx.arc(21, sweatY, 4, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (pose === "celebrating") {
-    ctx.beginPath();
-    ctx.arc(0, -44, 8, 0, Math.PI);
-    ctx.stroke();
-  } else {
-    // Focused determined expression
-    ctx.beginPath();
-    ctx.moveTo(-14, -61);
-    ctx.lineTo(-5, -59);
-    ctx.moveTo(14, -61);
-    ctx.lineTo(5, -59);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(-6, -40);
-    ctx.lineTo(6, -40);
-    ctx.stroke();
-  }
-
-  ctx.restore();
-}
-
-function drawDashedArrow(
-  ctx: CanvasRenderingContext2D,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  color: string,
   t: number,
-  width = 6
+  backdropUrl?: string,
+  showGrid = true
 ) {
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.fillStyle = color;
-  ctx.lineWidth = width;
-  ctx.lineCap = "round";
-  ctx.setLineDash([16, 12]);
-  ctx.lineDashOffset = -t * 55;
-
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-  ctx.stroke();
-
-  ctx.setLineDash([]);
-  const angle = Math.atan2(y2 - y1, x2 - x1);
-  const headLen = 18;
-  ctx.beginPath();
-  ctx.moveTo(x2, y2);
-  ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
-  ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawFloatingTag(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  text: string,
-  bg: string,
-  fg: string
-) {
-  ctx.save();
-  ctx.font = "800 22px Outfit, sans-serif";
-  const w = ctx.measureText(text).width + 32;
-  const h = 42;
+  // Deep midnight navy editorial gradient
+  const bg = ctx.createRadialGradient(BASE_W * 0.5, BASE_H * 0.34, 40, BASE_W * 0.5, BASE_H * 0.45, 780);
+  bg.addColorStop(0, "#0C296B");
+  bg.addColorStop(0.52, "#06153A");
+  bg.addColorStop(1, "#020714");
   ctx.fillStyle = bg;
-  roundRectPath(ctx, x - w / 2, y - h / 2, w, h, 10);
-  ctx.fill();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = "#0F172A";
-  ctx.stroke();
-  ctx.fillStyle = fg;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(text, x, y + 1);
-  ctx.restore();
-}
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
 
-function drawReasonBadge(ctx: CanvasRenderingContext2D, num: string, label: string, t: number) {
-  const pulse = 1 + Math.sin(t * 4) * 0.04;
-  ctx.save();
-  ctx.translate(360, 725);
-  ctx.scale(pulse, pulse);
-
-  ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
-  roundRectPath(ctx, -145, -46, 290, 92, 16);
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "#FACC15";
-  ctx.stroke();
-
-  ctx.fillStyle = "#FACC15";
-  ctx.font = "800 34px Outfit, sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText(num, 0, -6);
-
-  ctx.fillStyle = "#FFFFFF";
-  ctx.font = "700 20px Outfit, sans-serif";
-  ctx.fillText(label, 0, 26);
-  ctx.restore();
-}
-
-function drawStadiumBackdrop(ctx: CanvasRenderingContext2D, t: number, sceneIndex: number) {
-  // 1. Night Sky
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, 620);
-  skyGrad.addColorStop(0, "#090F1D");
-  skyGrad.addColorStop(0.65, "#111C33");
-  skyGrad.addColorStop(1, "#192844");
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, BASE_W, 640);
-
-  // Twinkling stars
-  for (const s of STAR_COORDS) {
-    const alpha = 0.35 + 0.55 * Math.sin(t * 2.4 + s.phase);
-    ctx.fillStyle = `rgba(254, 240, 138, ${alpha.toFixed(2)})`;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // 2. Left & Right Stadium Floodlights
-  const drawFloodlight = (side: -1 | 1) => {
+  // Subtle night stadium background integration with calm virtual camera drift
+  const stadiumImg = getCachedPhoto(backdropUrl);
+  if (stadiumImg) {
     ctx.save();
-    const baseX = side === -1 ? 45 : BASE_W - 45;
-    ctx.translate(baseX, 345);
-    ctx.rotate(side === -1 ? 0.28 : -0.28);
-
-    // Light cone beam
-    const beam = ctx.createLinearGradient(0, 0, side * -120, 460);
-    beam.addColorStop(0, "rgba(254, 249, 195, 0.22)");
-    beam.addColorStop(1, "rgba(254, 249, 195, 0)");
-    ctx.fillStyle = beam;
-    ctx.beginPath();
-    ctx.moveTo(-45, 0);
-    ctx.lineTo(45, 0);
-    ctx.lineTo(140, 440);
-    ctx.lineTo(-140, 440);
-    ctx.closePath();
-    ctx.fill();
-
-    // Pylon mast
-    ctx.fillStyle = "#334155";
-    ctx.fillRect(-10, 0, 20, 130);
-
-    // Housing panel
-    ctx.fillStyle = "#1E293B";
-    roundRectPath(ctx, -56, -54, 112, 66, 8);
-    ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = "#475569";
-    ctx.stroke();
-
-    // Lamp grid
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 5; c++) {
-        ctx.fillStyle = (r + c + sceneIndex) % 2 === 0 ? "#FEF08A" : "#FFFFFF";
-        ctx.beginPath();
-        ctx.arc(-38 + c * 19, -38 + r * 17, 5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
+    ctx.globalAlpha = 0.16;
+    const zoom = 1.03 + Math.sin(t * 0.12) * 0.025;
+    drawCoverImage(ctx, stadiumImg, 0, 0, BASE_W, BASE_H * 0.72, zoom, 0.38);
     ctx.restore();
-  };
-  drawFloodlight(-1);
-  drawFloodlight(1);
 
-  // 3. Curved Stadium Grandstand
-  ctx.fillStyle = "#1E293B";
-  ctx.beginPath();
-  ctx.moveTo(0, 425);
-  ctx.quadraticCurveTo(360, 385, BASE_W, 425);
-  ctx.lineTo(BASE_W, 635);
-  ctx.lineTo(0, 635);
-  ctx.closePath();
-  ctx.fill();
+    const mask = ctx.createLinearGradient(0, 0, 0, BASE_H * 0.76);
+    mask.addColorStop(0, "rgba(2, 7, 20, 0.55)");
+    mask.addColorStop(0.45, "rgba(6, 21, 58, 0.62)");
+    mask.addColorStop(1, "rgba(2, 7, 20, 0.98)");
+    ctx.fillStyle = mask;
+    ctx.fillRect(0, 0, BASE_W, BASE_H * 0.76);
+  }
 
-  ctx.fillStyle = "#293548";
-  ctx.beginPath();
-  ctx.moveTo(0, 495);
-  ctx.quadraticCurveTo(360, 458, BASE_W, 495);
-  ctx.lineTo(BASE_W, 635);
-  ctx.lineTo(0, 635);
-  ctx.closePath();
-  ctx.fill();
+  // Atmospheric Bayern Crimson + electric-blue radial light sweep
+  const glowX = BASE_W * (0.5 + Math.sin(t * 0.18) * 0.09);
+  const glow = ctx.createRadialGradient(glowX, 410, 12, glowX, 410, 420);
+  glow.addColorStop(0, "rgba(56, 189, 248, 0.15)");
+  glow.addColorStop(0.45, "rgba(220, 5, 45, 0.14)");
+  glow.addColorStop(0.75, "rgba(0, 102, 178, 0.10)");
+  glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
 
-  // Animated Crowd Dots
-  for (const dot of CROWD_DOTS) {
-    const bounce = Math.sin(t * 4.2 + dot.phase) * 2.2;
-    ctx.fillStyle = dot.color;
+  // Subtle light particles (slow documentary drift)
+  ctx.save();
+  for (let i = 0; i < 14; i++) {
+    const px = ((i * 197 + t * (6 + (i % 4) * 2.5)) % (BASE_W + 40)) - 20;
+    const py = 110 + ((i * 89 + Math.sin(t * 0.38 + i) * 14) % 820);
+    const r = 1.3 + (i % 3) * 0.8;
+    const a = 0.11 + 0.1 * Math.sin(t * 0.75 + i * 1.7);
+    ctx.fillStyle = i % 5 === 0 ? `rgba(250, 204, 21, ${a})` : `rgba(125, 211, 252, ${a})`;
     ctx.beginPath();
-    ctx.arc(dot.x, dot.y + bounce, 5.2, 0, Math.PI * 2);
+    ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fill();
   }
+  ctx.restore();
 
-  // Stadium Perimeter Advertising / Barrier
-  ctx.fillStyle = "#0F172A";
-  ctx.fillRect(0, 616, BASE_W, 24);
-  ctx.fillStyle = "#FACC15";
-  ctx.fillRect(0, 614, BASE_W, 4);
+  // Perspective glowing floor grid
+  if (showGrid) {
+    ctx.save();
+    const horizonY = 475;
+    const floorBottomY = 935;
+    ctx.beginPath();
+    ctx.rect(0, horizonY, BASE_W, floorBottomY - horizonY);
+    ctx.clip();
 
-  // 4. Vibrant Green Pitch
-  const turfGrad = ctx.createLinearGradient(0, 640, 0, BASE_H);
-  turfGrad.addColorStop(0, "#22C55E");
-  turfGrad.addColorStop(0.55, "#16A34A");
-  turfGrad.addColorStop(1, "#14532D");
-  ctx.fillStyle = turfGrad;
-  ctx.fillRect(0, 640, BASE_W, BASE_H - 640);
+    const cols = 14;
+    for (let i = -cols; i <= cols; i++) {
+      const topX = BASE_W / 2 + i * 34;
+      const botX = BASE_W / 2 + i * 115;
+      const alpha = Math.max(0.03, 0.18 - Math.abs(i) * 0.011);
+      ctx.strokeStyle = `rgba(96, 165, 250, ${alpha})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(topX, horizonY);
+      ctx.lineTo(botX, floorBottomY);
+      ctx.stroke();
+    }
 
-  // Alternating mowing stripes
-  ctx.fillStyle = "rgba(255, 255, 255, 0.045)";
-  for (let i = 0; i < 6; i++) {
-    ctx.fillRect(0, 660 + i * 104, BASE_W, 52);
+    const rows = 10;
+    for (let r = 0; r <= rows; r++) {
+      const p = r / rows;
+      const y = horizonY + Math.pow(p, 1.55) * (floorBottomY - horizonY);
+      const alpha = Math.sin(p * Math.PI) * 0.2;
+      ctx.strokeStyle = `rgba(96, 165, 250, ${alpha})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(BASE_W, y);
+      ctx.stroke();
+    }
+
+    const fade = ctx.createLinearGradient(0, horizonY, 0, floorBottomY);
+    fade.addColorStop(0, "rgba(6, 21, 58, 0.92)");
+    fade.addColorStop(0.28, "rgba(6, 21, 58, 0)");
+    fade.addColorStop(0.75, "rgba(2, 7, 20, 0)");
+    fade.addColorStop(1, "rgba(2, 7, 20, 0.98)");
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, horizonY, BASE_W, floorBottomY - horizonY);
+    ctx.restore();
   }
-
-  // White Pitch Lines
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
-  ctx.lineWidth = 4;
-  ctx.strokeRect(42, 668, BASE_W - 84, 520);
-
-  // Center Circle & Halfway line
-  ctx.beginPath();
-  ctx.moveTo(42, 928);
-  ctx.lineTo(BASE_W - 42, 928);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(360, 928, 92, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Penalty Box at bottom/top perspective
-  ctx.strokeRect(175, 668, 370, 130);
-  ctx.strokeRect(255, 668, 210, 56);
-
-  // Top Goal Frame
-  ctx.strokeStyle = "#F8FAFC";
-  ctx.lineWidth = 5;
-  ctx.strokeRect(272, 640, 176, 30);
 }
 
-function drawTopScoreboardCard(
+function drawTopHeader(
   ctx: CanvasRenderingContext2D,
-  scene: SceneItem,
+  sceneIndex: number,
   totalScenes: number
 ) {
-  const cardX = 48;
-  const cardY = 56;
-  const cardW = BASE_W - 96;
-  const cardH = 224;
-
-  // Outer shadow
-  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
-  roundRectPath(ctx, cardX + 4, cardY + 8, cardW, cardH, 20);
-  ctx.fill();
-
-  // Scoreboard dark navy box
-  ctx.fillStyle = "#0F172A";
-  roundRectPath(ctx, cardX, cardY, cardW, cardH, 20);
-  ctx.fill();
-
-  // Inner subtle frame
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = "#FACC15";
-  roundRectPath(ctx, cardX + 6, cardY + 6, cardW - 12, cardH - 12, 16);
+  ctx.save();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+  ctx.lineWidth = 2.2;
+  roundRectPath(ctx, 44, 44, 28, 34, 14);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(54, 52);
+  ctx.lineTo(54, 70);
+  ctx.moveTo(62, 52);
+  ctx.lineTo(62, 70);
   ctx.stroke();
 
-  // Corner rivets
-  ctx.fillStyle = "#FACC15";
-  const corners = [
-    [cardX + 20, cardY + 20],
-    [cardX + cardW - 20, cardY + 20],
-    [cardX + 20, cardY + cardH - 20],
-    [cardX + cardW - 20, cardY + cardH - 20],
-  ];
-  for (const [cx, cy] of corners) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  ctx.fillStyle = "rgba(226, 232, 240, 0.9)";
+  ctx.font = '700 16px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  ctx.fillText("BOLACUT STUDIO", 84, 67);
 
-  // Scene counter e.g. 01/25
-  ctx.fillStyle = "#94A3B8";
-  ctx.font = "600 18px 'JetBrains Mono', monospace";
+  ctx.fillStyle = "rgba(148, 163, 184, 0.72)";
+  ctx.font = '600 15px "JetBrains Mono", monospace';
   ctx.textAlign = "right";
-  ctx.textBaseline = "top";
-  const counter = `${String(scene.id).padStart(2, "0")}/${String(totalScenes).padStart(2, "0")}`;
-  ctx.fillText(counter, cardX + cardW - 34, cardY + 22);
-
-  // Kicker
-  ctx.fillStyle = "#FACC15";
-  ctx.font = "700 24px Outfit, sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(scene.kicker.toUpperCase(), BASE_W / 2, cardY + 68);
-
-  // Main Headline (auto-wraps up to 2 lines cleanly)
-  ctx.fillStyle = "#FFFFFF";
-  ctx.font = "800 40px Outfit, sans-serif";
-  const lines = wrapText(ctx, scene.title.toUpperCase(), cardW - 72);
-  if (lines.length === 1) {
-    ctx.fillText(lines[0], BASE_W / 2, cardY + 138);
-  } else {
-    ctx.font = "800 35px Outfit, sans-serif";
-    ctx.fillText(lines[0], BASE_W / 2, cardY + 122);
-    ctx.fillText(lines.slice(1).join(" "), BASE_W / 2, cardY + 168);
-  }
-}
-
-function drawPitchChoreography(
-  ctx: CanvasRenderingContext2D,
-  scene: SceneItem,
-  t: number
-) {
-  const vt = scene.visualType;
-
-  switch (vt) {
-    case "mu-shock-graph": {
-      // Jagged performance line (exact nod to reference screenshot!)
-      ctx.save();
-      ctx.strokeStyle = "#FACC15";
-      ctx.lineWidth = 7;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      const pts = [
-        [95, 920],
-        [185, 815],
-        [270, 945],
-        [365, 795],
-        [475, 975],
-        [590, 860],
-      ];
-      pts.forEach(([px, py], i) => {
-        const dy = Math.sin(t * 4 + i) * 6;
-        if (i === 0) ctx.moveTo(px, py + dy);
-        else ctx.lineTo(px, py + dy);
-      });
-      ctx.stroke();
-      ctx.restore();
-
-      drawFloatingTag(ctx, 495, 755, "PIL PAHIT!", "#DC2626", "#FFFFFF");
-      drawCartoonPlayer(ctx, { x: 325, y: 925, scale: 1.45, kit: "mu", pose: "shocked", t, number: "8" });
-      drawFootball(ctx, 510, 995, 22, t * 2);
-      break;
-    }
-
-    case "tactical-notes": {
-      // Tactical clipboard card on pitch
-      ctx.save();
-      ctx.fillStyle = "#0F172A";
-      roundRectPath(ctx, 130, 710, 220, 165, 16);
-      ctx.fill();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "#FACC15";
-      ctx.stroke();
-
-      ctx.fillStyle = "#FACC15";
-      ctx.font = "800 20px Outfit, sans-serif";
-      ctx.textAlign = "left";
-      ctx.fillText("CATATAN EVALUASI", 155, 748);
-      ctx.fillStyle = "#E2E8F0";
-      ctx.font = "600 18px Outfit, sans-serif";
-      ctx.fillText("1. Finishing Panik", 155, 785);
-      ctx.fillText("2. Celah Bek Sayap", 155, 815);
-      ctx.fillText("3. Tempo Lambat", 155, 845);
-      ctx.restore();
-
-      drawCartoonPlayer(ctx, { x: 485, y: 905, scale: 1.35, kit: "mu", pose: "frustrated", t, number: "18" });
-      drawFloatingTag(ctx, 485, 755, "PR BESAR!", "#FACC15", "#0F172A");
-      break;
-    }
-
-    case "match-spotlight": {
-      const pulse = 100 + Math.sin(t * 4) * 14;
-      ctx.save();
-      ctx.strokeStyle = "#FACC15";
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.arc(360, 895, pulse, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-
-      drawCartoonPlayer(ctx, { x: 245, y: 900, scale: 1.28, kit: "mu", pose: "running", t, number: "10" });
-      drawCartoonPlayer(ctx, { x: 475, y: 900, scale: 1.28, kit: "palace", pose: "defending", t, facing: -1, number: "6" });
-      drawFootball(ctx, 360, 955, 22, t * 5);
-      drawFloatingTag(ctx, 360, 735, "MU vs PALACE", "#0F172A", "#FACC15");
-      break;
-    }
-
-    case "why-lost-triad": {
-      const questions = [
-        { x: 170, y: 770, label: "?" },
-        { x: 360, y: 735, label: "?" },
-        { x: 550, y: 770, label: "?" },
-      ];
-      questions.forEach((q, idx) => {
-        const yOff = Math.sin(t * 4 + idx * 1.2) * 10;
-        ctx.save();
-        ctx.fillStyle = "#DC2626";
-        ctx.beginPath();
-        ctx.arc(q.x, q.y + yOff, 36, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = "#FFFFFF";
-        ctx.stroke();
-        ctx.fillStyle = "#FFFFFF";
-        ctx.font = "800 38px Outfit, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(q.label, q.x, q.y + yOff + 2);
-        ctx.restore();
-      });
-      drawCartoonPlayer(ctx, { x: 360, y: 945, scale: 1.4, kit: "mu", pose: "shocked", t, number: "9" });
-      break;
-    }
-
-    case "palace-high-press": {
-      const shift = Math.sin(t * 3.5) * 26;
-      drawDashedArrow(ctx, 180, 960, 220, 825, "#FACC15", t);
-      drawDashedArrow(ctx, 360, 960, 360, 815, "#FACC15", t);
-      drawDashedArrow(ctx, 540, 960, 500, 825, "#FACC15", t);
-
-      drawCartoonPlayer(ctx, { x: 195 + shift * 0.4, y: 915, scale: 1.12, kit: "palace", pose: "running", t, number: "10" });
-      drawCartoonPlayer(ctx, { x: 360, y: 895 - shift * 0.3, scale: 1.15, kit: "palace", pose: "running", t, number: "14" });
-      drawCartoonPlayer(ctx, { x: 525 - shift * 0.4, y: 915, scale: 1.12, kit: "palace", pose: "running", t, facing: -1, number: "7" });
-      drawFloatingTag(ctx, 360, 735, "PRESSING DISIPLIN", "#1D4ED8", "#FFFFFF");
-      break;
-    }
-
-    case "weakness-radar": {
-      // Radar target rings on MU gap
-      for (let r = 1; r <= 3; r++) {
-        const rad = r * 36 + ((t * 40) % 24);
-        ctx.strokeStyle = `rgba(239, 68, 68, ${(0.9 - r * 0.22).toFixed(2)})`;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.arc(430, 885, rad, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      drawCartoonPlayer(ctx, { x: 215, y: 905, scale: 1.25, kit: "palace", pose: "pointing", t, number: "7" });
-      drawCartoonPlayer(ctx, { x: 455, y: 905, scale: 1.25, kit: "mu", pose: "shocked", t, facing: -1, number: "6" });
-      drawFloatingTag(ctx, 430, 745, "TITIK LEMAH", "#DC2626", "#FFFFFF");
-      break;
-    }
-
-    case "midfield-turnover": {
-      const ballX = 330 + Math.sin(t * 5) * 45;
-      drawCartoonPlayer(ctx, { x: 260, y: 905, scale: 1.28, kit: "mu", pose: "frustrated", t, number: "37" });
-      drawCartoonPlayer(ctx, { x: 455, y: 905, scale: 1.28, kit: "palace", pose: "kicking", t, facing: -1, number: "20" });
-      drawFootball(ctx, ballX, 965, 22, t * 7);
-      drawFloatingTag(ctx, 360, 745, "HILANG BOLA!", "#EF4444", "#FFFFFF");
-      break;
-    }
-
-    case "palace-counter-arrows": {
-      drawDashedArrow(ctx, 145, 1020, 265, 745, "#FACC15", t * 1.4, 7);
-      drawDashedArrow(ctx, 360, 1030, 360, 730, "#EF4444", t * 1.4, 8);
-      drawDashedArrow(ctx, 575, 1020, 455, 745, "#FACC15", t * 1.4, 7);
-
-      drawCartoonPlayer(ctx, { x: 235, y: 925, scale: 1.15, kit: "palace", pose: "running", t, number: "7" });
-      drawCartoonPlayer(ctx, { x: 370, y: 895, scale: 1.2, kit: "palace", pose: "running", t, number: "14" });
-      drawCartoonPlayer(ctx, { x: 505, y: 925, scale: 1.15, kit: "palace", pose: "running", t, number: "10" });
-      drawFootball(ctx, 370, 965, 20, t * 9);
-      break;
-    }
-
-    case "reason-one-finishing": {
-      drawReasonBadge(ctx, "ALASAN #01", "EFEKTIVITAS SERANGAN", t);
-      drawCartoonPlayer(ctx, { x: 270, y: 935, scale: 1.28, kit: "mu", pose: "kicking", t, number: "9" });
-      drawCartoonPlayer(ctx, { x: 495, y: 910, scale: 1.22, kit: "gk", pose: "defending", t, facing: -1, number: "1" });
-      drawFootball(ctx, 385, 920, 21, t * 4);
-      break;
-    }
-
-    case "possession-trap": {
-      // Scoreboard bar inside pitch showing 64% vs 36% but 0 goals
-      ctx.save();
-      ctx.fillStyle = "#0F172A";
-      roundRectPath(ctx, 110, 720, 500, 104, 16);
-      ctx.fill();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "#FACC15";
-      ctx.stroke();
-
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "800 20px Outfit, sans-serif";
-      ctx.textAlign = "left";
-      ctx.fillText("MU 64% BOLA", 138, 756);
-      ctx.textAlign = "right";
-      ctx.fillText("PALACE 36%", 582, 756);
-
-      ctx.fillStyle = "#DC2626";
-      roundRectPath(ctx, 138, 774, 285, 24, 6);
-      ctx.fill();
-      ctx.fillStyle = "#1D4ED8";
-      roundRectPath(ctx, 430, 774, 152, 24, 6);
-      ctx.fill();
-      ctx.restore();
-
-      drawCartoonPlayer(ctx, { x: 280, y: 940, scale: 1.25, kit: "mu", pose: "pointing", t, number: "8" });
-      drawFloatingTag(ctx, 500, 915, "0 GOL EFEKTIF", "#DC2626", "#FFFFFF");
-      break;
-    }
-
-    case "rushed-shot-wide": {
-      const shotProgress = (t * 0.9) % 1;
-      const bx = 250 + shotProgress * 290;
-      const by = 965 - Math.sin(shotProgress * Math.PI) * 240 - shotProgress * 80;
-      drawDashedArrow(ctx, 255, 960, 540, 695, "#EF4444", t);
-      drawCartoonPlayer(ctx, { x: 230, y: 940, scale: 1.32, kit: "mu", pose: "kicking", t, number: "17" });
-      drawFootball(ctx, bx, by, 20, t * 11);
-      drawFloatingTag(ctx, 480, 785, "MELEBAR!", "#FACC15", "#0F172A");
-      break;
-    }
-
-    case "crowded-box-save": {
-      drawCartoonPlayer(ctx, { x: 185, y: 945, scale: 1.15, kit: "mu", pose: "kicking", t, number: "9" });
-      drawCartoonPlayer(ctx, { x: 350, y: 910, scale: 1.12, kit: "palace", pose: "defending", t, facing: -1, number: "6" });
-      drawCartoonPlayer(ctx, { x: 435, y: 925, scale: 1.12, kit: "palace", pose: "defending", t, facing: -1, number: "5" });
-      drawCartoonPlayer(ctx, { x: 525, y: 840, scale: 1.15, kit: "gk", pose: "diving", t, facing: -1, number: "1" });
-      drawFootball(ctx, 465, 865, 19, t * 6);
-      drawFloatingTag(ctx, 360, 735, "DIBLOK RAPAT!", "#1D4ED8", "#FFFFFF");
-      break;
-    }
-
-    case "reason-two-transition": {
-      drawReasonBadge(ctx, "ALASAN #02", "CELAH TRANSISI BERTAHAN", t);
-      drawDashedArrow(ctx, 515, 815, 225, 995, "#EF4444", t);
-      drawCartoonPlayer(ctx, { x: 240, y: 940, scale: 1.25, kit: "mu", pose: "shocked", t, number: "5" });
-      drawCartoonPlayer(ctx, { x: 485, y: 920, scale: 1.25, kit: "palace", pose: "running", t, facing: -1, number: "10" });
-      break;
-    }
-
-    case "wingback-overlap": {
-      // Wingbacks pushed high
-      drawDashedArrow(ctx, 130, 1005, 130, 765, "#FACC15", t);
-      drawDashedArrow(ctx, 590, 1005, 590, 765, "#FACC15", t);
-      drawCartoonPlayer(ctx, { x: 135, y: 825, scale: 1.15, kit: "mu", pose: "running", t, number: "20" });
-      drawCartoonPlayer(ctx, { x: 585, y: 825, scale: 1.15, kit: "mu", pose: "running", t, facing: -1, number: "3" });
-      drawCartoonPlayer(ctx, { x: 360, y: 965, scale: 1.15, kit: "mu", pose: "shocked", t, number: "4" });
-      drawFloatingTag(ctx, 360, 735, "BEK SAYAP NAIK!", "#FACC15", "#0F172A");
-      break;
-    }
-
-    case "open-flank-hazard": {
-      // Flashing red empty flank zones
-      const alpha = 0.28 + Math.abs(Math.sin(t * 5)) * 0.35;
-      ctx.save();
-      ctx.fillStyle = `rgba(239, 68, 68, ${alpha.toFixed(2)})`;
-      roundRectPath(ctx, 70, 795, 210, 210, 18);
-      ctx.fill();
-      roundRectPath(ctx, 440, 795, 210, 210, 18);
-      ctx.fill();
-      ctx.restore();
-
-      drawFloatingTag(ctx, 175, 895, "KOSONG!", "#DC2626", "#FFFFFF");
-      drawFloatingTag(ctx, 545, 895, "TERBUKA!", "#DC2626", "#FFFFFF");
-      drawCartoonPlayer(ctx, { x: 360, y: 945, scale: 1.25, kit: "mu", pose: "shocked", t, number: "4" });
-      break;
-    }
-
-    case "fast-break-duel": {
-      const sprint = Math.sin(t * 4) * 18;
-      drawDashedArrow(ctx, 145, 985, 415, 815, "#FACC15", t * 1.5, 7);
-      drawCartoonPlayer(ctx, { x: 265 + sprint, y: 920, scale: 1.28, kit: "palace", pose: "running", t, number: "7" });
-      drawCartoonPlayer(ctx, { x: 515, y: 850, scale: 1.22, kit: "gk", pose: "shocked", t, facing: -1, number: "24" });
-      drawFootball(ctx, 345 + sprint, 965, 21, t * 9);
-      drawFloatingTag(ctx, 360, 735, "COUNTER KILAT!", "#EF4444", "#FFFFFF");
-      break;
-    }
-
-    case "reason-three-tempo": {
-      drawReasonBadge(ctx, "ALASAN #03", "TEMPO MUDAH TERBACA", t);
-      drawCartoonPlayer(ctx, { x: 270, y: 945, scale: 1.22, kit: "mu", pose: "frustrated", t, number: "18" });
-      drawCartoonPlayer(ctx, { x: 470, y: 930, scale: 1.22, kit: "palace", pose: "pointing", t, facing: -1, number: "8" });
-      drawFloatingTag(ctx, 470, 815, "TERBACA!", "#1D4ED8", "#FFFFFF");
-      break;
-    }
-
-    case "low-block-wall": {
-      // 4 Palace defenders forming compact horizontal wall
-      const wallX = [175, 298, 422, 545];
-      wallX.forEach((wx, idx) => {
-        drawCartoonPlayer(ctx, {
-          x: wx,
-          y: 865,
-          scale: 1.02,
-          kit: "palace",
-          pose: "defending",
-          t: t + idx * 0.4,
-          facing: -1,
-          number: String(2 + idx),
-        });
-      });
-      drawCartoonPlayer(ctx, { x: 360, y: 1005, scale: 1.18, kit: "mu", pose: "frustrated", t, number: "8" });
-      drawFloatingTag(ctx, 360, 735, "BLOK RENDAH 5-4-1", "#1D4ED8", "#FFFFFF");
-      break;
-    }
-
-    case "sideways-passing": {
-      const ballX = 360 + Math.sin(t * 3.2) * 155;
-      drawDashedArrow(ctx, 200, 910, 520, 910, "#FACC15", t);
-      drawDashedArrow(ctx, 520, 945, 200, 945, "#FACC15", t);
-      drawCartoonPlayer(ctx, { x: 175, y: 925, scale: 1.22, kit: "mu", pose: "kicking", t, number: "37" });
-      drawCartoonPlayer(ctx, { x: 545, y: 925, scale: 1.22, kit: "mu", pose: "kicking", t, facing: -1, number: "8" });
-      drawFootball(ctx, ballX, 928, 22, t * 4);
-      drawFloatingTag(ctx, 360, 760, "UMPAN MENYAMPING", "#FACC15", "#0F172A");
-      break;
-    }
-
-    case "blocked-penetration": {
-      const bounceX = 360 - Math.abs(Math.sin(t * 4.5)) * 90;
-      // Shield wall line
-      ctx.save();
-      ctx.strokeStyle = "#38BDF8";
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.moveTo(410, 780);
-      ctx.lineTo(410, 1020);
-      ctx.stroke();
-      ctx.restore();
-
-      drawCartoonPlayer(ctx, { x: 205, y: 925, scale: 1.25, kit: "mu", pose: "kicking", t, number: "10" });
-      drawCartoonPlayer(ctx, { x: 505, y: 915, scale: 1.25, kit: "palace", pose: "defending", t, facing: -1, number: "6" });
-      drawFootball(ctx, bounceX, 945, 22, -t * 7);
-      drawFloatingTag(ctx, 410, 745, "MENTAL DI DINDING!", "#1D4ED8", "#FFFFFF");
-      break;
-    }
-
-    case "not-the-end-dawn": {
-      drawFloatingTag(ctx, 360, 745, "BANGKIT LAGI!", "#FACC15", "#0F172A");
-      drawCartoonPlayer(ctx, { x: 265, y: 930, scale: 1.25, kit: "mu", pose: "pointing", t, number: "8" });
-      drawCartoonPlayer(ctx, { x: 455, y: 930, scale: 1.25, kit: "mu", pose: "celebrating", t, number: "9" });
-      drawFootball(ctx, 360, 995, 22, t * 2);
-      break;
-    }
-
-    case "alarm-composure": {
-      const shake = Math.sin(t * 18) * 6;
-      ctx.save();
-      ctx.translate(360 + shake, 755);
-      ctx.fillStyle = "#EF4444";
-      ctx.beginPath();
-      ctx.arc(0, 0, 44, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = "#FACC15";
-      ctx.stroke();
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "800 44px Outfit, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("!", 0, 2);
-      ctx.restore();
-
-      drawCartoonPlayer(ctx, { x: 360, y: 945, scale: 1.38, kit: "mu", pose: "pointing", t, number: "8" });
-      drawFloatingTag(ctx, 360, 825, "ALARM KERAS!", "#0F172A", "#FACC15");
-      break;
-    }
-
-    case "compact-back-four": {
-      // Compact linked 4 defenders
-      ctx.save();
-      ctx.strokeStyle = "#FACC15";
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.moveTo(155, 920);
-      ctx.lineTo(565, 920);
-      ctx.stroke();
-      ctx.restore();
-
-      [155, 292, 428, 565].forEach((px, idx) => {
-        drawCartoonPlayer(ctx, {
-          x: px,
-          y: 925,
-          scale: 1.04,
-          kit: "mu",
-          pose: "defending",
-          t: t + idx * 0.3,
-          number: String(2 + idx),
-        });
-      });
-      drawFloatingTag(ctx, 360, 745, "RAPATKAN BARISAN", "#16A34A", "#FFFFFF");
-      break;
-    }
-
-    case "fan-poll-backdrop": {
-      drawCartoonPlayer(ctx, { x: 230, y: 925, scale: 1.28, kit: "mu", pose: "pointing", t, number: "8" });
-      drawCartoonPlayer(ctx, { x: 490, y: 925, scale: 1.28, kit: "palace", pose: "celebrating", t, facing: -1, number: "10" });
-      drawFootball(ctx, 360, 965, 24, t * 4);
-      drawFloatingTag(ctx, 360, 745, "MENURUT KAMU?", "#FACC15", "#0F172A");
-      break;
-    }
-
-    case "three-factors-choice": {
-      const choices = [
-        { label: "01. FINISHING", y: 745, color: "#DC2626" },
-        { label: "02. TRANSISI", y: 825, color: "#EA580C" },
-        { label: "03. TAKTIK", y: 905, color: "#1D4ED8" },
-      ];
-      choices.forEach((c, idx) => {
-        const active = Math.floor(t * 1.4) % 3 === idx;
-        ctx.save();
-        ctx.fillStyle = active ? "#FACC15" : "#0F172A";
-        roundRectPath(ctx, 165, c.y - 28, 390, 56, 12);
-        ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = active ? "#FFFFFF" : c.color;
-        ctx.stroke();
-
-        ctx.fillStyle = active ? "#0F172A" : "#FFFFFF";
-        ctx.font = "800 24px Outfit, sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(c.label, 360, c.y + 1);
-        ctx.restore();
-      });
-      drawCartoonPlayer(ctx, { x: 115, y: 955, scale: 1.08, kit: "mu", pose: "pointing", t, number: "8" });
-      drawCartoonPlayer(ctx, { x: 605, y: 955, scale: 1.08, kit: "palace", pose: "pointing", t, facing: -1, number: "7" });
-      break;
-    }
-  }
-}
-
-function drawBottomCaptions(
-  ctx: CanvasRenderingContext2D,
-  scene: SceneItem,
-  progressRatio: number
-) {
-  // Bottom contrast scrim
-  const scrim = ctx.createLinearGradient(0, 1020, 0, BASE_H);
-  scrim.addColorStop(0, "rgba(6, 10, 20, 0)");
-  scrim.addColorStop(0.35, "rgba(6, 10, 20, 0.72)");
-  scrim.addColorStop(1, "rgba(6, 10, 20, 0.94)");
-  ctx.fillStyle = scrim;
-  ctx.fillRect(0, 1020, BASE_W, BASE_H - 1020);
-
-  // Caption text
-  ctx.save();
-  ctx.font = "700 28px 'Plus Jakarta Sans', sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-
-  const lines = wrapText(ctx, scene.subtitle, BASE_W - 96).slice(0, 3);
-  const startY = lines.length === 1 ? 1175 : lines.length === 2 ? 1154 : 1134;
-
-  lines.forEach((line, idx) => {
-    const ly = startY + idx * 38;
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = "rgba(4, 8, 16, 0.92)";
-    ctx.strokeText(line, BASE_W / 2, ly);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillText(line, BASE_W / 2, ly);
-  });
+  ctx.fillText(
+    `${String(sceneIndex + 1).padStart(2, "0")}/${String(totalScenes).padStart(2, "0")}`,
+    BASE_W - 44,
+    67
+  );
   ctx.restore();
+}
 
-  // Ultra-subtle video progress bar at very bottom
-  ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
-  ctx.fillRect(0, BASE_H - 8, BASE_W, 8);
-  ctx.fillStyle = "#FACC15";
-  ctx.fillRect(0, BASE_H - 8, BASE_W * Math.max(0, Math.min(1, progressRatio)), 8);
+function drawKickerLabel(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  alpha = 1
+) {
+  ctx.save();
+  ctx.globalAlpha = clamp01(alpha);
+  ctx.fillStyle = "#F59E0B";
+  ctx.fillRect(x, y - 16, 4, 20);
+  ctx.fillStyle = "#CBD5E1";
+  ctx.font = '700 16px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  ctx.fillText(text.toUpperCase(), x + 14, y);
+  ctx.restore();
+}
+
+function drawStampBadge(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  cy: number,
+  localTime: number,
+  delay = 0.62,
+  color = "#E11D48"
+) {
+  const p = clamp01((localTime - delay) / 0.45);
+  if (p <= 0) return;
+  const scale = 1.16 - 0.16 * easeOutCubic(p);
+
+  ctx.save();
+  ctx.globalAlpha = clamp01(p * 1.25);
+  ctx.translate(cx, cy);
+  ctx.rotate(-0.07);
+  ctx.scale(scale, scale);
+
+  ctx.font = '800 40px "Outfit", sans-serif';
+  const tw = ctx.measureText(text).width;
+  const bw = tw + 42;
+  const bh = 66;
+
+  ctx.shadowColor = "rgba(0,0,0,0.5)";
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 8;
+
+  ctx.fillStyle = color;
+  roundRectPath(ctx, -bw / 2, -bh / 2, bw, bh, 12);
+  ctx.fill();
+
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = "rgba(255,255,255,0.92)";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, 0, 2);
+  ctx.restore();
 }
 
 /**
- * Renders one frame of the 9:16 animated football video onto any Canvas 2D context.
+ * Renders a transparent PNG player/trophy cutout with:
+ * - Soft elliptical ground shadow
+ * - Electric blue rim-light glow & ambient halo
+ * - Smooth camera zoom & parallax reveal
+ * - Feather fade at bottom if upper-body portrait so it never looks like a pasted sticker
  */
+function drawPlayerCutout(
+  ctx: CanvasRenderingContext2D,
+  photoUrl: string | undefined,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  lt: number,
+  opts: {
+    isFullBody?: boolean;
+    zoomDir?: "in" | "out";
+    slideFromX?: number;
+    rimColor?: string;
+    label?: string;
+  } = {}
+) {
+  const img = getCachedPhoto(photoUrl);
+  if (!img) return;
+
+  const {
+    isFullBody = false,
+    zoomDir = "in",
+    slideFromX = 0,
+    rimColor = "rgba(56, 189, 248, 0.58)",
+    label,
+  } = opts;
+
+  const enter = easeOutCubic(lt / 0.95);
+  const baseScale = Math.min(boxW / img.naturalWidth, boxH / img.naturalHeight);
+  const camZoom =
+    zoomDir === "in"
+      ? 1.0 + Math.min(0.055, lt * 0.0062)
+      : 1.05 - Math.min(0.05, lt * 0.0058);
+
+  const drawW = img.naturalWidth * baseScale * camZoom;
+  const drawH = img.naturalHeight * baseScale * camZoom;
+  const drawX = boxX + (boxW - drawW) * 0.5 + (1 - enter) * slideFromX * 0.7;
+  const drawY = boxY + (boxH - drawH) + (1 - enter) * 10;
+
+  // 1. Electric blue ambient halo behind player
+  const haloCx = drawX + drawW * 0.5;
+  const haloCy = drawY + drawH * 0.45;
+  const halo = ctx.createRadialGradient(haloCx, haloCy, 10, haloCx, haloCy, Math.max(drawW, drawH) * 0.58);
+  halo.addColorStop(0, "rgba(56, 189, 248, 0.28)");
+  halo.addColorStop(0.55, "rgba(37, 99, 235, 0.10)");
+  halo.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.fillStyle = halo;
+  ctx.fillRect(boxX - 50, boxY - 50, boxW + 100, boxH + 100);
+
+  // 2. Soft elliptical ground shadow under player
+  const footY = drawY + drawH - (isFullBody ? 6 : 16);
+  ctx.fillStyle = "rgba(0, 0, 0, 0.62)";
+  ctx.beginPath();
+  ctx.ellipse(haloCx, footY, drawW * 0.36, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 3. Blue rim light shadow + crisp cutout composite
+  const drawable: HTMLCanvasElement | HTMLImageElement =
+    !isFullBody && photoUrl ? getFeatheredCutout(photoUrl, img) : img;
+
+  ctx.shadowColor = rimColor;
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetX = -3;
+  ctx.shadowOffsetY = 0;
+  ctx.drawImage(drawable, drawX, drawY, drawW, drawH);
+
+  // Second light pass for sharp foreground subject clarity
+  ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+  ctx.shadowBlur = 14;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 8;
+  ctx.drawImage(drawable, drawX, drawY, drawW, drawH);
+
+  if (label) {
+    ctx.shadowBlur = 0;
+    const tagY = drawY + drawH - 28;
+    const tagW = Math.max(150, ctx.measureText(label).width + 44);
+    roundRectPath(ctx, haloCx - tagW / 2, tagY - 18, tagW, 34, 8);
+    ctx.fillStyle = "rgba(6, 21, 58, 0.88)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = "#FACC15";
+    ctx.font = '700 15px "Outfit", sans-serif';
+    ctx.textAlign = "center";
+    ctx.fillText(label.toUpperCase(), haloCx, tagY + 4);
+  }
+
+  ctx.restore();
+}
+
+function drawFramedPhoto(
+  ctx: CanvasRenderingContext2D,
+  photoUrl: string | undefined,
+  label: string | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  localTime: number,
+  borderRadius = 18
+) {
+  const img = getCachedPhoto(photoUrl);
+  const zoom = 1.0 + Math.min(0.06, localTime * 0.008);
+
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 12;
+
+  roundRectPath(ctx, x, y, w, h, borderRadius);
+  ctx.fillStyle = "#0F1E42";
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.save();
+  roundRectPath(ctx, x, y, w, h, borderRadius);
+  ctx.clip();
+
+  if (img) {
+    drawCoverImage(ctx, img, x, y, w, h, zoom, 0.25);
+  } else {
+    const grad = ctx.createLinearGradient(x, y, x + w, y + h);
+    grad.addColorStop(0, "#1E3A8A");
+    grad.addColorStop(1, "#0F172A");
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+  }
+
+  const vig = ctx.createLinearGradient(0, y + h * 0.5, 0, y + h);
+  vig.addColorStop(0, "rgba(4, 12, 36, 0)");
+  vig.addColorStop(1, "rgba(4, 12, 36, 0.88)");
+  ctx.fillStyle = vig;
+  ctx.fillRect(x, y, w, h);
+
+  if (label) {
+    ctx.fillStyle = "#FACC15";
+    ctx.fillRect(x + 18, y + h - 42, 4, 22);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = '700 19px "Outfit", sans-serif';
+    ctx.textAlign = "left";
+    ctx.fillText(label.toUpperCase(), x + 30, y + h - 24);
+  }
+  ctx.restore();
+
+  roundRectPath(ctx, x, y, w, h, borderRadius);
+  ctx.strokeStyle = "rgba(96, 165, 250, 0.42)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCaptionAndProgress(
+  ctx: CanvasRenderingContext2D,
+  subtitle: string,
+  t: number,
+  totalDuration: number,
+  localTime: number
+) {
+  const alpha = easeOutCubic(localTime / 0.42);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  ctx.font = '600 25px "Plus Jakarta Sans", sans-serif';
+  const lines = wrapText(ctx, subtitle, BASE_W - 104).slice(0, 3);
+  const startY = BASE_H - 108 - (lines.length - 1) * 34;
+
+  // Subtle dark legibility backdrop strip behind captions
+  const boxH = lines.length * 35 + 22;
+  const grad = ctx.createLinearGradient(0, startY - 34, 0, startY + boxH);
+  grad.addColorStop(0, "rgba(2, 7, 20, 0)");
+  grad.addColorStop(0.35, "rgba(2, 7, 20, 0.72)");
+  grad.addColorStop(1, "rgba(2, 7, 20, 0.88)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, startY - 34, BASE_W, boxH + 40);
+
+  ctx.textAlign = "center";
+  ctx.shadowColor = "rgba(0, 0, 0, 0.92)";
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 2;
+  ctx.fillStyle = "#F8FAFC";
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, BASE_W / 2, startY + idx * 35);
+  });
+  ctx.restore();
+
+  // Bottom thin editorial progress bar
+  const progress = clamp01(t / Math.max(1, totalDuration));
+  ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+  ctx.fillRect(44, BASE_H - 36, BASE_W - 88, 4);
+  ctx.fillStyle = "#F59E0B";
+  ctx.fillRect(44, BASE_H - 36, (BASE_W - 88) * progress, 4);
+}
+
+function drawSceneTransitionSweep(ctx: CanvasRenderingContext2D, lt: number) {
+  if (lt > 0.85) return;
+  const p = clamp01(lt / 0.85);
+  const sweepX = -240 + p * (BASE_W + 480);
+
+  ctx.save();
+  const beam = ctx.createLinearGradient(sweepX - 200, 0, sweepX + 200, 0);
+  beam.addColorStop(0, "rgba(56, 189, 248, 0)");
+  beam.addColorStop(0.5, `rgba(56, 189, 248, ${(1 - p) * 0.14})`);
+  beam.addColorStop(1, "rgba(56, 189, 248, 0)");
+  ctx.fillStyle = beam;
+  ctx.fillRect(0, 0, BASE_W, BASE_H);
+  ctx.restore();
+}
+
+// =====================================================================
+// EDITORIAL DOCUMENTARY MOTION GRAPHIC TEMPLATES
+// =====================================================================
+
+function renderHeroCutoutRight(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  drawKickerLabel(ctx, scene.kicker, 48, 148, enter);
+
+  // Giant faded jersey number / stat watermark behind player cutout
+  if (scene.watermarkText) {
+    ctx.save();
+    ctx.globalAlpha = enter;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.07)";
+    ctx.font = '800 320px "Outfit", sans-serif';
+    ctx.textAlign = "right";
+    ctx.fillText(scene.watermarkText, BASE_W - 32, 690);
+    ctx.restore();
+  }
+
+  // Full-body or portrait transparent cutout on right side (Otto Football composition)
+  drawPlayerCutout(ctx, scene.photoUrl, 235, 215, 460, 740, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    zoomDir: "in",
+    slideFromX: 28,
+  });
+
+  // Left-aligned bold kinetic two-tone typography
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 56px "Outfit", sans-serif';
+  const titleLines = wrapText(ctx, scene.title, 360);
+  titleLines.slice(0, 3).forEach((line, i) => {
+    ctx.fillText(line, 48, 255 + i * 64 + (1 - enter) * 14);
+  });
+
+  if (scene.playerName) {
+    const nameY = 255 + Math.min(3, titleLines.length) * 64 + 34;
+    ctx.fillStyle = "#38BDF8";
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillText("FOKUS UTAMA", 48, nameY);
+
+    ctx.fillStyle = "#F59E0B";
+    ctx.font = '800 44px "Outfit", sans-serif';
+    const nameLines = wrapText(ctx, scene.playerName.toUpperCase(), 320);
+    nameLines.slice(0, 2).forEach((nl, i) => {
+      ctx.fillText(nl, 48, nameY + 52 + i * 48);
+    });
+  }
+  ctx.restore();
+
+  if (scene.stampText) {
+    drawStampBadge(ctx, scene.stampText, 195, 760, lt, 0.65, "#2563EB");
+  }
+}
+
+function renderDateMapArc(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  const arcP = easeOutCubic((lt - 0.5) / 1.9);
+
+  drawKickerLabel(ctx, scene.kicker, 48, 150, enter);
+
+  // Giant Gold Date Numerals
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.translate(48, 245 + (1 - enter) * 20);
+  ctx.fillStyle = "#F59E0B";
+  ctx.font = '800 104px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  ctx.shadowColor = "rgba(245, 158, 11, 0.35)";
+  ctx.shadowBlur = 24;
+  ctx.fillText(scene.watermarkText || "06.2026", 0, 0);
+  ctx.restore();
+
+  drawFramedPhoto(ctx, scene.photoUrl, "ALLIANZ ARENA · MÜNCHEN", 48, 290, BASE_W - 96, 260, lt, 18);
+
+  // Animated trajectory arc from Madrid (Atlético 0-2 win) to Munich (December crisis)
+  const lx = 225;
+  const ly = 708;
+  const mx = 495;
+  const my = 605;
+
+  ctx.save();
+  ctx.fillStyle = "#38BDF8";
+  ctx.beginPath();
+  ctx.arc(lx, ly, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#94A3B8";
+  ctx.font = '700 15px "JetBrains Mono", monospace';
+  ctx.textAlign = "left";
+  ctx.fillText("MADRID · 40.41° N", lx + 14, ly + 5);
+
+  if (arcP > 0) {
+    const steps = 40;
+    const maxStep = Math.floor(steps * arcP);
+    ctx.strokeStyle = "#FACC15";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    for (let i = 0; i <= maxStep; i++) {
+      const u = i / steps;
+      const cx = (lx + mx) / 2;
+      const cy = 545;
+      const px = (1 - u) * (1 - u) * lx + 2 * (1 - u) * u * cx + u * u * mx;
+      const py = (1 - u) * (1 - u) * ly + 2 * (1 - u) * u * cy + u * u * my;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    if (arcP > 0.72) {
+      ctx.fillStyle = "#EF4444";
+      ctx.beginPath();
+      ctx.arc(mx, my, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#F8FAFC";
+      ctx.font = '700 15px "JetBrains Mono", monospace';
+      ctx.textAlign = "right";
+      ctx.fillText("MÜNCHEN · 48.21° N", mx - 16, my + 5);
+    }
+  }
+  ctx.restore();
+
+  const headP = easeOutCubic((lt - 0.5) / 0.85);
+  ctx.save();
+  ctx.globalAlpha = headP;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 44px "Outfit", sans-serif';
+  ctx.textAlign = "center";
+  ctx.fillText(scene.title, BASE_W / 2, 845 + (1 - headP) * 14);
+
+  ctx.fillStyle = "#38BDF8";
+  ctx.font = '700 20px "Outfit", sans-serif';
+  ctx.fillText("LIGA CHAMPIONS & DFB-POKAL · DESEMBER 2026", BASE_W / 2, 898);
+  ctx.restore();
+}
+
+function renderPhotoStamp(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.78);
+
+  // Match stadium card behind, real cutout overlapping dynamically
+  drawFramedPhoto(
+    ctx,
+    scene.backdropUrl || scene.photoUrl,
+    scene.quoteSource || "UEFA CHAMPIONS LEAGUE",
+    48,
+    130,
+    BASE_W - 96,
+    360,
+    lt,
+    20
+  );
+
+  if (scene.isCutout) {
+    drawPlayerCutout(ctx, scene.photoUrl, 300, 190, 380, 440, lt, {
+      isFullBody: Boolean(scene.isFullBody),
+      zoomDir: "out",
+      slideFromX: 20,
+    });
+  }
+
+  if (scene.stampText) {
+    drawStampBadge(ctx, scene.stampText, 215, 515, lt, 0.7, "#E11D48");
+  }
+
+  drawKickerLabel(ctx, scene.kicker, 48, 635, enter);
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 52px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  const lines = wrapText(ctx, scene.title, BASE_W - 96);
+  lines.slice(0, 3).forEach((l, i) => {
+    ctx.fillText(l, 48, 705 + i * 60 + (1 - enter) * 12);
+  });
+
+  if (scene.quoteSource) {
+    ctx.fillStyle = "#38BDF8";
+    ctx.font = '600 18px "JetBrains Mono", monospace';
+    ctx.fillText(scene.quoteSource, 48, 915);
+  }
+  ctx.restore();
+}
+
+function renderQuoteCard(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+
+  if (scene.isCutout) {
+    drawPlayerCutout(ctx, scene.photoUrl, 130, 115, BASE_W - 260, 405, lt, {
+      isFullBody: Boolean(scene.isFullBody),
+      zoomDir: "in",
+      label: scene.playerName,
+    });
+  } else {
+    drawFramedPhoto(ctx, scene.photoUrl, scene.playerName, 48, 125, BASE_W - 96, 340, lt, 20);
+  }
+
+  drawKickerLabel(ctx, scene.kicker, 48, 535, enter);
+
+  const cardY = 568 + (1 - enter) * 20;
+  ctx.save();
+  ctx.globalAlpha = enter;
+  roundRectPath(ctx, 48, cardY, BASE_W - 96, 345, 20);
+  ctx.fillStyle = "rgba(10, 24, 62, 0.86)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = "#F59E0B";
+  ctx.fillRect(82, cardY + 70, 5, 185);
+
+  ctx.fillStyle = "#38BDF8";
+  ctx.font = '700 16px "JetBrains Mono", monospace';
+  ctx.textAlign = "left";
+  ctx.fillText(scene.quoteSource || "DOKUMENTER TAKTIK", 82, cardY + 46);
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 44px "Outfit", sans-serif';
+  const lines = wrapText(ctx, `“${scene.title}”`, BASE_W - 190);
+  lines.slice(0, 4).forEach((l, i) => {
+    ctx.fillText(l, 108, cardY + 118 + i * 54);
+  });
+  ctx.restore();
+}
+
+function renderWhyQuestionCard(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.45);
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  roundRectPath(ctx, 48, 125, BASE_W - 96, 205, 18);
+  ctx.fillStyle = "rgba(12, 28, 68, 0.82)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.38)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = "#F59E0B";
+  ctx.font = '700 18px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  ctx.fillText(scene.kicker, 78, 174);
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 42px "Outfit", sans-serif';
+  const lines = wrapText(ctx, scene.title, BASE_W - 156);
+  lines.slice(0, 2).forEach((l, i) => {
+    ctx.fillText(l, 78, 232 + i * 52);
+  });
+  ctx.restore();
+
+  ctx.save();
+  ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+  ctx.font = '800 420px "Outfit", sans-serif';
+  ctx.textAlign = "center";
+  ctx.fillText("?", BASE_W / 2, 740);
+  ctx.restore();
+
+  drawPlayerCutout(ctx, scene.photoUrl, 110, 355, BASE_W - 220, 520, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    label: scene.playerName,
+  });
+}
+
+function renderPlayerSpotlight(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  drawKickerLabel(ctx, scene.kicker, 48, 145, enter);
+
+  if (scene.watermarkText) {
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.065)";
+    ctx.font = '800 370px "Outfit", sans-serif';
+    ctx.textAlign = "center";
+    ctx.fillText(scene.watermarkText, BASE_W * 0.54, 570);
+    ctx.restore();
+  }
+
+  // Animated electric-blue & gold orbital ring behind cutout
+  ctx.save();
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.5)";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.ellipse(BASE_W * 0.5, 445, 225, 225, 0, 0, Math.PI * 2 * easeOutCubic(lt / 1.45));
+  ctx.stroke();
+  ctx.restore();
+
+  // Transparent real cutout foreground
+  drawPlayerCutout(ctx, scene.photoUrl, 105, 175, BASE_W - 210, 540, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    zoomDir: "in",
+  });
+
+  if (scene.stampText) {
+    drawStampBadge(ctx, scene.stampText, BASE_W - 165, 240, lt, 0.62, "#2563EB");
+  }
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  if (scene.playerName) {
+    ctx.fillStyle = "#F59E0B";
+    ctx.font = '800 48px "Outfit", sans-serif';
+    ctx.textAlign = "left";
+    ctx.fillText(scene.playerName.toUpperCase(), 48, 765);
+  }
+
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 44px "Outfit", sans-serif';
+  const lines = wrapText(ctx, scene.title, BASE_W - 96);
+  lines.slice(0, 2).forEach((l, i) => {
+    ctx.fillText(l, 48, 826 + i * 54 + (1 - enter) * 12);
+  });
+  ctx.restore();
+}
+
+function renderDuoAssistCard(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  drawKickerLabel(ctx, scene.kicker, 48, 150, enter);
+
+  // Two transparent cutouts side by side over glowing electric-blue pedestals
+  drawPlayerCutout(ctx, scene.photoUrl, 36, 185, 310, 445, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    zoomDir: "in",
+    slideFromX: -22,
+    label: scene.playerName,
+  });
+
+  drawPlayerCutout(
+    ctx,
+    scene.secondaryPhotoUrl || scene.photoUrl,
+    BASE_W - 346,
+    185,
+    310,
+    445,
+    lt,
+    {
+      isFullBody: Boolean(scene.isFullBody),
+      zoomDir: "out",
+      slideFromX: 22,
+      label: scene.secondaryPlayerName,
+    }
+  );
+
+  // Calm animated gold tactical synergy arc connecting both players
+  const arcP = easeOutCubic((lt - 0.55) / 1.4);
+  if (arcP > 0) {
+    ctx.save();
+    ctx.strokeStyle = "#FACC15";
+    ctx.lineWidth = 4;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    const sx = 225;
+    const sy = 400;
+    const ex = BASE_W - 225;
+    const ey = 400;
+    const mx = BASE_W / 2;
+    const my = 240;
+    const steps = 30;
+    const maxS = Math.floor(steps * arcP);
+    for (let i = 0; i <= maxS; i++) {
+      const u = i / steps;
+      const px = (1 - u) * (1 - u) * sx + 2 * (1 - u) * u * mx + u * u * ex;
+      const py = (1 - u) * (1 - u) * sy + 2 * (1 - u) * u * my + u * u * ey;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (scene.stampText) {
+    drawStampBadge(ctx, scene.stampText, BASE_W / 2, 655, lt, 0.7, "#2563EB");
+  }
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 48px "Outfit", sans-serif';
+  ctx.textAlign = "center";
+  const lines = wrapText(ctx, scene.title, BASE_W - 96);
+  lines.slice(0, 2).forEach((l, i) => {
+    ctx.fillText(l, BASE_W / 2, 775 + i * 56 + (1 - enter) * 12);
+  });
+  ctx.restore();
+}
+
+function renderStatBarsRace(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  const barP = easeOutCubic((lt - 0.35) / 1.85);
+
+  drawKickerLabel(ctx, scene.kicker, 48, 150, enter);
+
+  // Cutout integrated seamlessly on top right
+  drawPlayerCutout(ctx, scene.photoUrl, BASE_W - 275, 110, 245, 290, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    zoomDir: "in",
+  });
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 46px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  const lines = wrapText(ctx, scene.title, 390);
+  lines.slice(0, 3).forEach((l, i) => {
+    ctx.fillText(l, 48, 222 + i * 52);
+  });
+  ctx.restore();
+
+  const cardY = 405;
+  ctx.save();
+  roundRectPath(ctx, 48, cardY, BASE_W - 96, 390, 20);
+  ctx.fillStyle = "rgba(10, 24, 62, 0.86)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.34)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const isDefenseStats = scene.id === 19;
+  const isPointsCompare = scene.id === 3;
+  const stats = isPointsCompare
+    ? [
+        { label: "POSISI BUNDESLIGA (PEKAN 13)", value: `#${Math.max(1, Math.round(4 * barP))} · ${Math.round(26 * barP)} PT`, pct: 0.66, color: "#F59E0B" },
+        { label: "KEKALAHAN DALAM 3 PEKAN", value: `${Math.round(3 * barP)} KALAH`, pct: 0.86, color: "#EF4444" },
+        { label: "KEBOBOLAN 2 LAGA TERAKHIR", value: `${Math.round(8 * barP)} GOL`, pct: 0.94, color: "#E11D48" },
+        { label: "PEMAIN CEDERA & DIRAGUKAN", value: `${Math.round(8 * barP)} PEMAIN`, pct: 0.88, color: "#38BDF8" },
+      ]
+    : isDefenseStats
+      ? [
+          { label: "KEBOBOLAN VS SLAVIA PRAGUE (UCL)", value: `${Math.round(5 * barP)} GOL`, pct: 0.94, color: "#EF4444" },
+          { label: "KEBOBOLAN VS HOFFENHEIM (BL)", value: `${Math.round(3 * barP)} GOL`, pct: 0.72, color: "#E11D48" },
+          { label: "TOTAL KEBOBOLAN 2 LAGA", value: `${Math.round(8 * barP)} GOL`, pct: 0.96, color: "#F59E0B" },
+          { label: "MENANG VS HERTHA BERLIN (POKAL)", value: `6 - 1`, pct: 0.85, color: "#22C55E" },
+        ]
+      : [
+          { label: "KLASEMEN BUNDESLIGA (13 LAGA)", value: `POS #4 · 26 PT`, pct: 0.68, color: "#F59E0B" },
+          { label: "KEKALAHAN DI 3 KOMPETISI (NOV–DES)", value: `${Math.round(3 * barP)} LAGA`, pct: 0.82, color: "#EF4444" },
+          { label: "KEBOBOLAN 2 LAGA TERAKHIR", value: `${Math.round(8 * barP)} GOL`, pct: 0.94, color: "#E11D48" },
+          { label: "SKUAD UTAMA CEDERA / TAK FIT", value: `${Math.round(8 * barP)} PEMAIN`, pct: 0.9, color: "#38BDF8" },
+        ];
+
+  stats.forEach((row, idx) => {
+    const ry = cardY + 55 + idx * 82;
+    ctx.fillStyle = "#CBD5E1";
+    ctx.font = '700 17px "Outfit", sans-serif';
+    ctx.textAlign = "left";
+    ctx.fillText(row.label, 80, ry);
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = '800 22px "JetBrains Mono", monospace';
+    ctx.textAlign = "right";
+    ctx.fillText(row.value, BASE_W - 80, ry);
+
+    ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
+    roundRectPath(ctx, 80, ry + 14, BASE_W - 160, 14, 7);
+    ctx.fill();
+
+    ctx.fillStyle = row.color;
+    roundRectPath(ctx, 80, ry + 14, Math.max(18, (BASE_W - 160) * row.pct * barP), 14, 7);
+    ctx.fill();
+  });
+  ctx.restore();
+
+  if (scene.stampText) {
+    drawStampBadge(ctx, scene.stampText, BASE_W / 2, 860, lt, 0.9, "#2563EB");
+  }
+}
+
+function renderTacticalRadar(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  drawKickerLabel(ctx, scene.kicker, 48, 145, enter);
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 44px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  ctx.fillText(scene.title, 48, 205);
+  ctx.restore();
+
+  const px = 48;
+  const py = 240;
+  const pw = BASE_W - 96;
+  const ph = 490;
+
+  ctx.save();
+  roundRectPath(ctx, px, py, pw, ph, 18);
+  ctx.fillStyle = "rgba(8, 22, 60, 0.88)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.38)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Pitch markings
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(px + 28, py + 24, pw - 56, ph - 48);
+  ctx.beginPath();
+  ctx.moveTo(px + 28, py + ph / 2);
+  ctx.lineTo(px + pw - 28, py + ph / 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(px + pw / 2, py + ph / 2, 64, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeRect(px + pw / 2 - 120, py + 24, 240, 82);
+  ctx.strokeRect(px + pw / 2 - 120, py + ph - 106, 240, 82);
+
+  // Kompany high-line vulnerability zone
+  const pulse = 0.14 + 0.06 * Math.sin(lt * 1.8);
+  ctx.fillStyle = `rgba(239, 68, 68, ${pulse})`;
+  ctx.strokeStyle = "#EF4444";
+  ctx.setLineDash([6, 6]);
+  roundRectPath(ctx, px + 78, py + ph * 0.36, pw - 156, 130, 14);
+  ctx.fill();
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = "#FCA5A5";
+  ctx.font = '700 13px "JetBrains Mono", monospace';
+  ctx.textAlign = "center";
+  ctx.fillText("CELAH TRANSISI & GARIS TINGGI KOMPANY", px + pw / 2, py + ph * 0.66);
+
+  // Calm scanning radar cone from midfield gap
+  const sweep = Math.sin(lt * 1.1) * 0.45 - Math.PI * 0.5;
+  ctx.save();
+  ctx.translate(px + pw * 0.48, py + ph * 0.48);
+  ctx.fillStyle = "rgba(250, 204, 21, 0.16)";
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, 175, sweep - 0.35, sweep + 0.35);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Counter-attack vertical break into exposed space behind high line
+  const arrowP = easeOutCubic((lt - 0.45) / 1.75);
+  if (arrowP > 0) {
+    ctx.strokeStyle = "#EF4444";
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    const sx = px + pw * 0.45;
+    const sy = py + ph * 0.48;
+    const ex = px + pw * 0.74;
+    const ey = py + 108;
+    const cx = px + pw * 0.64;
+    const cy = py + ph * 0.29;
+    const steps = 28;
+    const maxS = Math.floor(steps * arrowP);
+    for (let i = 0; i <= maxS; i++) {
+      const u = i / steps;
+      const gx = (1 - u) * (1 - u) * sx + 2 * (1 - u) * u * cx + u * u * ex;
+      const gy = (1 - u) * (1 - u) * sy + 2 * (1 - u) * u * cy + u * u * ey;
+      if (i === 0) ctx.moveTo(gx, gy);
+      else ctx.lineTo(gx, gy);
+    }
+    ctx.stroke();
+  }
+
+  const nodes = [
+    { x: px + pw * 0.4, y: py + ph * 0.5, label: "KIMMICH", color: "#38BDF8" },
+    { x: px + pw * 0.6, y: py + ph * 0.52, label: "PAVLOVIĆ", color: "#38BDF8" },
+    { x: px + pw * 0.26, y: py + ph * 0.32, label: "KIM MIN-JAE", color: "#FFFFFF" },
+    { x: px + pw * 0.74, y: py + 108, label: "UPAMECANO", color: "#FACC15" },
+  ];
+  nodes.forEach((n) => {
+    ctx.fillStyle = n.color;
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#0F172A";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = '700 13px "JetBrains Mono", monospace';
+    ctx.textAlign = "center";
+    ctx.fillText(n.label, n.x, n.y - 18);
+  });
+  ctx.restore();
+
+  // Real cutout integrated cleanly below pitch
+  drawPlayerCutout(ctx, scene.photoUrl, 195, 735, BASE_W - 390, 260, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    label: scene.playerName,
+  });
+}
+
+function renderChecklistBars(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  drawKickerLabel(ctx, scene.kicker, 48, 150, enter);
+
+  // Real cutout tucked cleanly at top right
+  drawPlayerCutout(ctx, scene.photoUrl, BASE_W - 285, 115, 255, 315, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    zoomDir: "in",
+  });
+
+  const items = [
+    { top: "CEDERA OTOT · ABSEN BERMINGGU", label: "JAMAL MUSIALA" },
+    { top: "OPERASI ANKLE · ~3 BULAN", label: "KONRAD LAIMER" },
+    { top: "MASALAH KAKI & KEBUGARAN", label: "OLISE & SAIBARI" },
+  ];
+
+  items.forEach((item, i) => {
+    const delay = i * 0.65;
+    const p = easeOutCubic((lt - delay) / 0.72);
+    const y = 200 + i * 148 + (1 - p) * 16;
+    ctx.save();
+    ctx.globalAlpha = p;
+
+    const cardW = i === 0 ? 415 : BASE_W - 96;
+    roundRectPath(ctx, 48, y, cardW, 120, 16);
+    ctx.fillStyle = "rgba(10, 24, 62, 0.88)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(239, 68, 68, 0.45)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = "#FCA5A5";
+    ctx.font = '700 15px "JetBrains Mono", monospace';
+    ctx.textAlign = "left";
+    ctx.fillText(item.top, 76, y + 40);
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = '800 30px "Outfit", sans-serif';
+    ctx.fillText(item.label, 76, y + 86);
+
+    ctx.fillStyle = "#EF4444";
+    ctx.font = '800 28px "Outfit", sans-serif';
+    ctx.textAlign = "right";
+    ctx.fillText("✕", i === 0 ? 435 : BASE_W - 76, y + 84);
+    ctx.restore();
+  });
+
+  const endP = easeOutCubic((lt - 1.55) / 0.8);
+  ctx.save();
+  ctx.globalAlpha = endP;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 46px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  ctx.fillText("BADAI CEDERA MÜNCHEN", 48, 735);
+  ctx.fillStyle = "#F59E0B";
+  ctx.fillText(scene.title, 48, 796);
+  ctx.restore();
+}
+
+function renderUclResultsTimeline(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  drawKickerLabel(ctx, scene.kicker, 48, 148, enter);
+
+  if (scene.watermarkText) {
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.065)";
+    ctx.font = '800 205px "Outfit", sans-serif';
+    ctx.textAlign = "right";
+    ctx.fillText(scene.watermarkText, BASE_W - 36, 330);
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 46px "Outfit", sans-serif';
+  ctx.textAlign = "left";
+  const lines = wrapText(ctx, scene.title, 420);
+  lines.slice(0, 2).forEach((l, i) => {
+    ctx.fillText(l, 48, 214 + i * 52);
+  });
+  ctx.restore();
+
+  const matches = [
+    { md: "25 NOV", opp: "LILLE (UCL)", score: "1 - 2", venue: "A", highlight: scene.id === 17, isLoss: true },
+    { md: "01 DES", opp: "HERTHA (POKAL)", score: "6 - 1", venue: "H", highlight: false, isLoss: false },
+    { md: "04 DES", opp: "PADERBORN (BL)", score: "1 - 0", venue: "H", highlight: scene.id === 17, isLoss: false },
+    { md: "08 DES", opp: "SLAVIA PRAGUE", score: "3 - 5", venue: "H", highlight: false, isLoss: true },
+    { md: "13 DES", opp: "HOFFENHEIM", score: "1 - 3", venue: "A", highlight: false, isLoss: true },
+    { md: "POS #4", opp: "FC BAYERN", score: "26 PT", venue: "13L", highlight: scene.id === 2, isLoss: false },
+  ];
+
+  matches.forEach((m, idx) => {
+    const rowP = easeOutCubic((lt - idx * 0.25) / 0.56);
+    const ry = 355 + idx * 88 + (1 - rowP) * 14;
+    ctx.save();
+    ctx.globalAlpha = rowP;
+
+    roundRectPath(ctx, 48, ry, 405, 72, 12);
+    ctx.fillStyle = m.highlight ? "rgba(220, 5, 45, 0.38)" : "rgba(10, 24, 62, 0.85)";
+    ctx.fill();
+    ctx.strokeStyle = m.highlight ? "#F59E0B" : "rgba(56, 189, 248, 0.32)";
+    ctx.lineWidth = m.highlight ? 2 : 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = "#38BDF8";
+    ctx.font = '700 13px "JetBrains Mono", monospace';
+    ctx.textAlign = "left";
+    ctx.fillText(`${m.md} · ${m.venue}`, 64, ry + 42);
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = '800 18px "Outfit", sans-serif';
+    ctx.fillText(m.opp, 158, ry + 43);
+
+    ctx.fillStyle = m.isLoss ? "#F87171" : idx === 5 ? "#FACC15" : "#22C55E";
+    ctx.font = '800 22px "JetBrains Mono", monospace';
+    ctx.textAlign = "right";
+    ctx.fillText(m.score, 435, ry + 44);
+    ctx.restore();
+  });
+
+  // Crest or player cutout standing gracefully on right side
+  drawPlayerCutout(ctx, scene.photoUrl, 452, 310, 245, 580, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    zoomDir: "in",
+    slideFromX: 22,
+  });
+}
+
+function renderClosingPoll(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.8);
+  drawKickerLabel(ctx, scene.kicker, 48, 155, enter);
+
+  drawPlayerCutout(ctx, scene.photoUrl, 40, 175, 310, 380, lt, {
+    isFullBody: Boolean(scene.isFullBody),
+    label: scene.playerName,
+  });
+  drawPlayerCutout(
+    ctx,
+    scene.secondaryPhotoUrl || scene.photoUrl,
+    BASE_W - 350,
+    175,
+    310,
+    380,
+    lt,
+    {
+      isFullBody: Boolean(scene.isFullBody),
+      label: scene.secondaryPlayerName,
+    }
+  );
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 46px "Outfit", sans-serif';
+  ctx.textAlign = "center";
+  const lines = wrapText(ctx, scene.title, BASE_W - 96);
+  lines.slice(0, 2).forEach((l, i) => {
+    ctx.fillText(l, BASE_W / 2, 608 + i * 54);
+  });
+
+  const opts = [
+    "1. BADAI CEDERA KANE, NEUER & MUSIALA",
+    "2. RAPUHNYA GARIS TINGGI KOMPANY",
+    "3. KELELAHAN SKUAD DI 3 KOMPETISI",
+  ];
+  opts.forEach((opt, i) => {
+    const optP = easeOutCubic((lt - 0.35 - i * 0.4) / 0.65);
+    const oy = 716 + i * 74 + (1 - optP) * 14;
+    ctx.save();
+    ctx.globalAlpha = optP;
+    roundRectPath(ctx, 76, oy, BASE_W - 152, 56, 14);
+    ctx.fillStyle = "rgba(12, 30, 72, 0.88)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(245, 158, 11, 0.65)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = "#FDE047";
+    ctx.font = '700 19px "Outfit", sans-serif';
+    ctx.textAlign = "center";
+    ctx.fillText(opt, BASE_W / 2, oy + 36);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+function renderOutroBrand(ctx: CanvasRenderingContext2D, scene: SceneItem, lt: number) {
+  const enter = easeOutCubic(lt / 0.85);
+
+  // Bundesliga logo + FC Bayern crest centered cleanly
+  drawPlayerCutout(ctx, scene.photoUrl, 200, 130, BASE_W - 400, 240, lt, {
+    isFullBody: true,
+    zoomDir: "in",
+    rimColor: "rgba(245, 158, 11, 0.55)",
+  });
+
+  if (scene.secondaryPhotoUrl) {
+    drawPlayerCutout(ctx, scene.secondaryPhotoUrl, BASE_W / 2 - 75, 395, 150, 150, lt, {
+      isFullBody: true,
+      rimColor: "rgba(220, 5, 45, 0.65)",
+    });
+  }
+
+  ctx.save();
+  ctx.globalAlpha = enter;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.font = '800 44px "Outfit", sans-serif';
+  ctx.textAlign = "center";
+  const lines = wrapText(ctx, scene.title, BASE_W - 96);
+  lines.slice(0, 2).forEach((l, i) => {
+    ctx.fillText(l, BASE_W / 2, 618 + i * 52);
+  });
+
+  roundRectPath(ctx, 130, 725, BASE_W - 260, 64, 32);
+  ctx.fillStyle = "rgba(245, 158, 11, 0.16)";
+  ctx.fill();
+  ctx.strokeStyle = "#F59E0B";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  ctx.fillStyle = "#FDE047";
+  ctx.font = '800 21px "Outfit", sans-serif';
+  ctx.fillText("TULIS PENDAPATMU DI KOMENTAR", BASE_W / 2, 764);
+
+  ctx.fillStyle = "rgba(226, 232, 240, 0.88)";
+  ctx.font = '700 20px "Outfit", sans-serif';
+  ctx.fillText("BOLACUT STUDIO · FC BAYERN REVIEW 2026", BASE_W / 2, 865);
+  ctx.restore();
+}
+
 export function renderVideoFrame(
   ctx: CanvasRenderingContext2D,
-  canvasWidth: number,
-  canvasHeight: number,
+  width: number,
+  height: number,
   scene: SceneItem,
   sceneIndex: number,
   totalScenes: number,
-  globalTime: number,
+  t: number,
   totalDuration: number
 ) {
   ctx.save();
-  ctx.clearRect(0, 0, canvasWidth, canvasHeight);
-  ctx.scale(canvasWidth / BASE_W, canvasHeight / BASE_H);
+  ctx.scale(width / BASE_W, height / BASE_H);
 
-  drawStadiumBackdrop(ctx, globalTime, sceneIndex);
-  drawTopScoreboardCard(ctx, scene, totalScenes);
-  drawPitchChoreography(ctx, scene, globalTime);
-  drawBottomCaptions(ctx, scene, totalDuration > 0 ? globalTime / totalDuration : 0);
+  const lt = Math.max(0, t - scene.startTime);
 
+  drawEditorialBackdrop(ctx, t, scene.backdropUrl, true);
+  drawTopHeader(ctx, sceneIndex, totalScenes);
+
+  switch (scene.visualType) {
+    case "hero-cutout-right":
+      renderHeroCutoutRight(ctx, scene, lt);
+      break;
+    case "date-map-arc":
+      renderDateMapArc(ctx, scene, lt);
+      break;
+    case "photo-stamp":
+      renderPhotoStamp(ctx, scene, lt);
+      break;
+    case "quote-card":
+      renderQuoteCard(ctx, scene, lt);
+      break;
+    case "why-question-card":
+      renderWhyQuestionCard(ctx, scene, lt);
+      break;
+    case "player-spotlight":
+      renderPlayerSpotlight(ctx, scene, lt);
+      break;
+    case "duo-assist-card":
+      renderDuoAssistCard(ctx, scene, lt);
+      break;
+    case "stat-bars-race":
+      renderStatBarsRace(ctx, scene, lt);
+      break;
+    case "tactical-radar":
+      renderTacticalRadar(ctx, scene, lt);
+      break;
+    case "checklist-bars":
+      renderChecklistBars(ctx, scene, lt);
+      break;
+    case "ucl-results-timeline":
+      renderUclResultsTimeline(ctx, scene, lt);
+      break;
+    case "closing-poll":
+      renderClosingPoll(ctx, scene, lt);
+      break;
+    case "outro-brand":
+      renderOutroBrand(ctx, scene, lt);
+      break;
+    default:
+      renderPlayerSpotlight(ctx, scene, lt);
+      break;
+  }
+
+  drawSceneTransitionSweep(ctx, lt);
+  drawCaptionAndProgress(ctx, scene.subtitle, t, totalDuration, lt);
   ctx.restore();
 }
